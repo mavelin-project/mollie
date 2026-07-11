@@ -1,0 +1,1 @@
+pub const MAX_INTERPOLATION_NESTING: usize = 32;

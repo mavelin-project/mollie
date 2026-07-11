@@ -13,6 +13,12 @@ pub enum NumberToken {
     I64(i64),
 }
 
+#[derive(Debug, PartialEq, Clone, PartialOrd)]
+pub enum TemplatePart {
+    Text(String),
+    Expr(Vec<Positioned<Token>>, Option<String>),
+}
+
 #[derive(Debug, Display, IsVariant, Unwrap, PartialEq, Clone, PartialOrd)]
 pub enum Token {
     #[is_variant]
@@ -26,6 +32,10 @@ pub enum Token {
     #[is_variant]
     #[unwrap]
     String(String),
+    #[display("<template>")]
+    #[is_variant]
+    #[unwrap]
+    Template(Vec<TemplatePart>),
     #[display("{_0}")]
     #[is_variant]
     #[unwrap]
@@ -166,6 +176,8 @@ pub enum Token {
     Unknown(char),
     #[display("invalid number `{_0}`")]
     InvalidNumber(String),
+    #[display("{_0}")]
+    Invalid(String),
     #[display("<EOF>")]
     #[is_variant]
     EOF,

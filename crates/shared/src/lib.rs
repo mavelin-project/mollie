@@ -1,3 +1,5 @@
+mod format_spec;
+pub mod limits;
 mod maybe_positioned;
 mod positioned;
 pub mod pretty_fmt;
@@ -8,6 +10,7 @@ use std::fmt;
 use serde::Serialize;
 
 pub use self::{
+    format_spec::{FormatAlign, FormatKind, FormatSpec},
     maybe_positioned::{MaybePositioned, SpanType},
     positioned::Positioned,
     span::{Span, SpanRange},
