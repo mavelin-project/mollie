@@ -164,6 +164,8 @@ pub enum Token {
     Trait,
     #[display("{_0}")]
     Unknown(char),
+    #[display("invalid number `{_0}`")]
+    InvalidNumber(String),
     #[display("<EOF>")]
     #[is_variant]
     EOF,

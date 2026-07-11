@@ -251,12 +251,32 @@ impl Lexer {
             span.start = span.end;
             span.end += hex.len() + 2;
 
-            tokens.push(span.wrap(Token::Number(span.wrap(NumberToken::I64(i64::from_str_radix(&hex, 16).unwrap())), None)));
+            let token = i64::from_str_radix(&hex, 16).map_or_else(
+                |_| Token::InvalidNumber(format!("0x{hex}")),
+                |value| Token::Number(span.wrap(NumberToken::I64(if neg { value.neg() } else { value })), None),
+            );
+
+            tokens.push(span.wrap(token));
         } else {
             let mut size = 1;
             let mut value = String::from(character);
 
-            while let Some(c) = chars.next_if(|c| c.is_ascii_digit() || matches!(c, '.' | '_')) {
+            // A dot is part of the number only if a digit follows it, so
+            // `1..2` and `1.len()` aren't numbers with dots.
+            let dot_starts_fraction = |chars: &Peekable<Chars>| {
+                let mut ahead = chars.clone();
+
+                ahead.next();
+                ahead.peek().is_some_and(char::is_ascii_digit)
+            };
+
+            while let Some(c) = chars.next_if(|c| c.is_ascii_digit() || *c == '_').or_else(|| {
+                if chars.peek() == Some(&'.') && !value.contains('.') && dot_starts_fraction(chars) {
+                    chars.next()
+                } else {
+                    None
+                }
+            }) {
                 size += 1;
 
                 if c != '_' {
@@ -265,15 +285,25 @@ impl Lexer {
             }
 
             span.start = span.end;
-            span.end += value.len();
+            // Digits, dots and underscores are ASCII, so `size` is the length
+            // in bytes too (`value` has no underscores).
+            span.end += size as usize;
             span.range.start_column = span.range.end_column;
             span.range.end_column += size;
 
-            let mut number = span.wrap(if value.contains('.') {
-                NumberToken::F32(value.parse().unwrap())
+            let number = if value.contains('.') {
+                value.parse().map(NumberToken::F32).ok()
             } else {
-                NumberToken::I64(value.parse().unwrap())
-            });
+                value.parse().map(NumberToken::I64).ok()
+            };
+
+            let Some(number) = number else {
+                tokens.push(span.wrap(Token::InvalidNumber(value)));
+
+                return;
+            };
+
+            let mut number = span.wrap(number);
 
             if neg {
                 match &mut number.value {
@@ -312,9 +342,6 @@ impl Lexer {
         }
     }
 
-    /// # Panics
-    ///
-    /// Can panic if number failed to parse
     pub fn lex<T: AsRef<str>>(data: T) -> Vec<Positioned<Token>> {
         let mut tokens = vec![];
         let mut chars = data.as_ref().chars().peekable();
@@ -466,7 +493,7 @@ mod tests {
             "123f32",
             &Token::Number(
                 Span::new(0, 3, SpanRange::new(0, 0, 0, 3)).wrap(NumberToken::I64(123)),
-                Some(Span::new(3, 8, SpanRange::new(0, 3, 0, 8)).wrap(String::from("f32"))),
+                Some(Span::new(3, 6, SpanRange::new(0, 3, 0, 6)).wrap(String::from("f32"))),
             ),
         );
 
@@ -474,8 +501,33 @@ mod tests {
             "123.0f32",
             &Token::Number(
                 Span::new(0, 5, SpanRange::new(0, 0, 0, 5)).wrap(NumberToken::F32(123.0)),
-                Some(Span::new(5, 10, SpanRange::new(0, 5, 0, 10)).wrap(String::from("f32"))),
+                Some(Span::new(5, 8, SpanRange::new(0, 5, 0, 8)).wrap(String::from("f32"))),
             ),
         );
+    }
+
+    fn values(input: &str) -> Vec<Token> {
+        Lexer::lex(input).into_iter().map(|token| token.value).collect()
+    }
+
+    #[test]
+    fn numeric_separator_spans() {
+        let tokens = Lexer::lex("1_000 x");
+
+        assert_eq!((tokens[0].span.start, tokens[0].span.end), (0, 5));
+        assert_eq!(tokens[1].span.start, 6);
+    }
+
+    #[test]
+    fn invalid_number_tokens() {
+        assert_eq!(values("0x"), [Token::InvalidNumber(String::from("0x")), Token::EOF]);
+        assert_eq!(values("0xFFFFFFFFFFFFFFFFFF"), [
+            Token::InvalidNumber(String::from("0xFFFFFFFFFFFFFFFFFF")),
+            Token::EOF
+        ]);
+        assert_eq!(values("99999999999999999999"), [
+            Token::InvalidNumber(String::from("99999999999999999999")),
+            Token::EOF
+        ]);
     }
 }
