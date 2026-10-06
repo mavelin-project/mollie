@@ -23,13 +23,13 @@ impl BinaryExpr {
     ///
     /// Returns `ParseError` if parsing failed
     pub fn parse(parser: &mut Parser, lhs: Positioned<Expr>, is_limited_expr: bool) -> ParseResult<Positioned<Self>> {
-        let peeked = parser.peek().ok_or_else(|| ParseError::new("expected operator", None))?;
+        let peeked = parser.current();
 
         let (precedence, operator) = Precedence::from_ref(&peeked.value);
 
         let operator = peeked
             .span
-            .wrap(operator.ok_or_else(|| ParseError::expected_tokens(&[Token::Plus, Token::Minus, Token::Star, Token::Slash], Some(peeked)))?);
+            .wrap(operator.ok_or_else(|| ParseError::expected_tokens(&[Token::Plus, Token::Minus, Token::Star, Token::Slash], peeked))?);
 
         parser.next();
 

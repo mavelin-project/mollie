@@ -180,7 +180,7 @@ impl Expr {
                             Ok(if parser.check(&Token::PathSep) {
                                 TypePathExpr::parse(name.span.wrap(TypePathSegment { name, args: None }), parser, true)?.map(Self::TypeIndex)
                             } else if name.value.0 == "super" {
-                                return Err(ParseError::unexpected_token(Some(&name.span.wrap(Token::Super))));
+                                return Err(ParseError::unexpected_token(&name.span.wrap(Token::Super)));
                             } else {
                                 name.map(Self::Ident)
                             })
@@ -210,7 +210,7 @@ impl Expr {
                                 }
                             } else {
                                 if name.value.0 == "super" {
-                                    return Err(ParseError::unexpected_token(Some(&name.span.wrap(Token::Super))));
+                                    return Err(ParseError::unexpected_token(&name.span.wrap(Token::Super)));
                                 }
 
                                 if parser.check_one_of(&[Token::BraceOpen, Token::From]) {

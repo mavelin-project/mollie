@@ -34,7 +34,7 @@ pub fn parse_statements_until(parser: &mut Parser, token: &Token) -> ParseResult
             if parser.try_consume(&Token::Semi) {
                 statements.push(statement);
             } else if let Some(statement) = &return_statement {
-                return Err(ParseError::new("missing ;", Some(statement.span)));
+                return Err(ParseError::new("missing ;", statement.span));
             } else {
                 return_statement.replace(statement);
             }
@@ -43,7 +43,7 @@ pub fn parse_statements_until(parser: &mut Parser, token: &Token) -> ParseResult
         } else {
             return Err(ParseError::new(
                 format!("return value already exists: {return_statement:?}"),
-                Some(statement.span),
+                statement.span,
             ));
         }
     }

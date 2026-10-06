@@ -88,7 +88,7 @@ impl Parse for Impl {
             let trait_name = if let Type::Path(ty) = target.value {
                 target.span.wrap(ty)
             } else {
-                return Err(ParseError::new("expected valid trait name", Some(target.span)));
+                return Err(ParseError::new("expected valid trait name", target.span));
             };
 
             let target = Type::parse(parser)?;

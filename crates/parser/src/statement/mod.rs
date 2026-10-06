@@ -110,7 +110,7 @@ impl Parse for Stmt {
             Some(Token::Import) => Ok(Import::parse(parser)?.map(Self::Import)),
             Some(Token::Module) => Ok(ModuleDecl::parse(parser)?.map(Self::Module)),
             Some(_) => Ok(Expr::parse(parser)?.map(Self::Expression)),
-            None => Err(ParseError::new("unexpected <EOF>", None)),
+            None => Err(ParseError::new("unexpected <EOF>", parser.current().span)),
         }
     }
 }

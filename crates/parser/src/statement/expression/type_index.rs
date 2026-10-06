@@ -39,7 +39,7 @@ impl TypePathExpr {
         }
 
         if segments.len() == 1 && segments[0].value.name.value.0 == "super" {
-            return Err(ParseError::unexpected_token(Some(&segments[0].value.name.span.wrap(Token::Super))));
+            return Err(ParseError::unexpected_token(&segments[0].value.name.span.wrap(Token::Super)));
         }
 
         Ok(segments[0].between(&segments[segments.len() - 1]).wrap(Self { segments }))

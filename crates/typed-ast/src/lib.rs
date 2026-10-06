@@ -116,7 +116,7 @@ impl<'a> TypedASTContextRef<'a> {
 
     pub fn process<T: AsRef<str>>(&mut self, module: ModuleId, module_loader: &mut dyn ModuleLoader, source: T, returns: TypeRef) -> (TypedAST, BlockRef) {
         let (stmts, final_stmt) =
-            mollie_parser::parse_statements_until(&mut mollie_parser::Parser::new(mollie_lexer::Lexer::lex(source)), &mollie_lexer::Token::EOF).unwrap();
+            mollie_parser::parse_statements_until(&mut mollie_parser::Parser::new(&mut mollie_lexer::Lexer::lex(source)), &mollie_lexer::Token::EOF).unwrap();
 
         let mut ast = TypedAST { module, ..TypedAST::default() };
         let mut block_stmts = Vec::new();
