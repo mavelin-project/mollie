@@ -29,7 +29,7 @@ pub struct AdtVariant {
 
 #[derive(Debug)]
 pub struct Adt {
-    pub name: Option<String>,
+    pub name: String,
     pub collectable: bool,
     pub kind: AdtKind,
     pub generics: usize,

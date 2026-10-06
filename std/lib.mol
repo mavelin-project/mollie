@@ -1,2 +1,8 @@
-module option;
-module iter;
+// The standard library. Items of `prelude` are visible in every module.
+
+pub module option;
+pub module result;
+pub module iter;
+pub module container;
+pub module math;
+pub module prelude;

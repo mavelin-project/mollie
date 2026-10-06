@@ -1,9 +1,11 @@
+#![allow(missing_docs)]
+
 mod token;
 
 use std::{
     cell::Cell,
-    mem,
     iter::{self, Peekable},
+    mem,
     ops::Neg,
     str::Chars,
 };
@@ -25,24 +27,28 @@ static KEYWORDS: phf::Map<&'static str, Token> = phf::phf_map! {
     "view" => Token::View,
     "inherits" => Token::Inherits,
     "as" => Token::As,
-    "from" => Token::From,
     "struct" => Token::Struct,
     "enum" => Token::Enum,
     "import" => Token::Import,
     "module" => Token::Module,
     "super" => Token::Super,
     "switch" => Token::Switch,
+    "match" => Token::Match,
+    "return" => Token::Return,
     "func" => Token::Func,
     "trait" => Token::Trait,
     "impl" => Token::Impl,
     "const" => Token::Const,
     "let" => Token::Let,
+    "mut" => Token::Mut,
     "while" => Token::While,
     "for" => Token::For,
-    "public" => Token::Public,
+    "pub" => Token::Pub,
     "postfix" => Token::Postfix,
     "in" => Token::In,
     "loop" => Token::Loop,
+    "break" => Token::Break,
+    "continue" => Token::Continue,
     "if" => Token::If,
     "else" => Token::Else,
     "is" => Token::Is,
@@ -162,13 +168,29 @@ impl Lexer {
                     Some(Token::Or)
                 }
             }
-            '%' => Some(Token::Percent),
+            '%' => {
+                if chars.next_if_eq(&'=').is_some() {
+                    span.end += 1;
+                    span.range.add_columns(1);
+
+                    Some(Token::PercentEq)
+                } else {
+                    Some(Token::Percent)
+                }
+            }
             '.' => {
                 if chars.next_if_eq(&'.').is_some() {
                     span.end += 1;
                     span.range.add_columns(1);
 
-                    Some(Token::DotDot)
+                    if chars.next_if_eq(&'=').is_some() {
+                        span.end += 1;
+                        span.range.add_columns(1);
+
+                        Some(Token::DotDotEq)
+                    } else {
+                        Some(Token::DotDot)
+                    }
                 } else {
                     Some(Token::Dot)
                 }
@@ -184,9 +206,10 @@ impl Lexer {
                     Some(Token::Not)
                 }
             }
-            // '#' => Token::Pound,
             '@' => Some(Token::Attr),
             '?' => Some(Token::Question),
+            // `>>` is two `>`: types close their arguments with them
+            // (`Option<Option<T>>`), and expressions read them as a shift.
             '>' => {
                 if chars.next_if_eq(&'=').is_some() {
                     span.end += 1;
@@ -198,13 +221,35 @@ impl Lexer {
                 }
             }
             '<' => {
-                if chars.next_if_eq(&'=').is_some() {
+                if chars.next_if_eq(&'<').is_some() {
+                    span.end += 1;
+                    span.range.add_columns(1);
+
+                    if chars.next_if_eq(&'=').is_some() {
+                        span.end += 1;
+                        span.range.add_columns(1);
+
+                        Some(Token::ShlEq)
+                    } else {
+                        Some(Token::Shl)
+                    }
+                } else if chars.next_if_eq(&'=').is_some() {
                     span.end += 1;
                     span.range.add_columns(1);
 
                     Some(Token::LessEq)
                 } else {
                     Some(Token::Less)
+                }
+            }
+            '^' => {
+                if chars.next_if_eq(&'=').is_some() {
+                    span.end += 1;
+                    span.range.add_columns(1);
+
+                    Some(Token::CaretEq)
+                } else {
+                    Some(Token::Caret)
                 }
             }
             character => Some(Token::Unknown(character)),
@@ -459,7 +504,7 @@ impl Lexer {
             span.range.end_column += size;
 
             let number = if value.contains('.') {
-                value.parse().map(NumberToken::F32).ok()
+                value.parse().map(NumberToken::Float).ok()
             } else {
                 value.parse().map(NumberToken::I64).ok()
             };
@@ -474,7 +519,7 @@ impl Lexer {
 
             if neg {
                 match &mut number.value {
-                    NumberToken::F32(value) => *value = value.neg(),
+                    NumberToken::Float(value) => *value = value.neg(),
                     NumberToken::I64(value) => *value = value.neg(),
                 }
             }
@@ -516,7 +561,7 @@ impl Lexer {
 
         while let Some(character) = chars.next() {
             match character {
-                'A'..='Z' | 'a'..='z' => {
+                'A'..='Z' | 'a'..='z' | '_' => {
                     span.start = span.end;
                     span.range.start_column = span.range.end_column;
                     span.end += 1;
@@ -524,7 +569,7 @@ impl Lexer {
 
                     let mut ident = String::from(character);
 
-                    while let Some(c) = chars.by_ref().next_if(|s| s.is_ascii_alphanumeric() || s == &'-' || s == &'_') {
+                    while let Some(c) = chars.by_ref().next_if(|s| s.is_ascii_alphanumeric() || s == &'_') {
                         span.end += 1;
                         span.range.end_column += 1;
 
@@ -537,30 +582,43 @@ impl Lexer {
                     Self::lex_number(&mut chars, &mut tokens, &mut span, character, false);
                 }
                 '-' => {
-                    if let Some(character) = chars.next_if(char::is_ascii_digit) {
-                        Self::lex_number(&mut chars, &mut tokens, &mut span, character, true);
-                    } else if chars.next_if_eq(&'>').is_some() {
-                        span.start = span.end;
+                    span.start = span.end;
+
+                    if chars.next_if_eq(&'>').is_some() {
                         span.end += 2;
 
                         tokens.push(span.wrap(Token::Arrow));
 
                         span.range.add_columns(2);
                     } else if chars.next_if_eq(&'=').is_some() {
-                        span.start = span.end;
                         span.end += 2;
 
                         tokens.push(span.wrap(Token::MinusEq));
 
                         span.range.add_columns(2);
                     } else {
-                        span.start = span.end;
                         span.end += 1;
 
                         tokens.push(span.wrap(Token::Minus));
 
                         span.range.add_columns(1);
                     }
+                }
+                // A label of a loop: `'outer`.
+                '\'' if chars.peek().is_some_and(|character| character.is_ascii_alphabetic() || *character == '_') => {
+                    span.start = span.end;
+                    span.range.start_column = span.range.end_column;
+
+                    let mut name = String::new();
+
+                    while let Some(character) = chars.next_if(|character| character.is_ascii_alphanumeric() || *character == '_') {
+                        name.push(character);
+                    }
+
+                    span.end += name.len() + 1;
+                    span.range.end_column += u32::try_from(name.len()).unwrap_or(u32::MAX) + 1;
+
+                    tokens.push(span.wrap(Token::Label(name)));
                 }
                 '"' => {
                     span.start = span.end;
@@ -618,14 +676,14 @@ mod tests {
     fn assert_lex_single_eq(input: &str, output: &Token) {
         let lexed = Lexer::lex(input);
 
-        assert!(!lexed.is_empty());
+        assert_ne!(lexed, []);
         assert_eq!(&lexed[0].value, output);
     }
 
     fn assert_lex_eq<T: IntoIterator<Item = (Token, Span)>>(input: &str, output: T) {
         let lexed = Lexer::lex(input);
 
-        assert!(!lexed.is_empty());
+        assert_ne!(lexed, []);
         assert_eq!(lexed, output.into_iter().map(|(token, span)| span.wrap(token)).collect::<Vec<_>>());
     }
 
@@ -654,7 +712,7 @@ mod tests {
 
         assert_lex_single_eq(
             "123.0",
-            &Token::Number(Span::new(0, 5, SpanRange::new(0, 0, 0, 5)).wrap(NumberToken::F32(123.0)), None),
+            &Token::Number(Span::new(0, 5, SpanRange::new(0, 0, 0, 5)).wrap(NumberToken::Float(123.0)), None),
         );
 
         assert_lex_single_eq(
@@ -668,7 +726,7 @@ mod tests {
         assert_lex_single_eq(
             "123.0f32",
             &Token::Number(
-                Span::new(0, 5, SpanRange::new(0, 0, 0, 5)).wrap(NumberToken::F32(123.0)),
+                Span::new(0, 5, SpanRange::new(0, 0, 0, 5)).wrap(NumberToken::Float(123.0)),
                 Some(Span::new(5, 8, SpanRange::new(0, 5, 0, 8)).wrap(String::from("f32"))),
             ),
         );
@@ -676,27 +734,6 @@ mod tests {
 
     fn values(input: &str) -> Vec<Token> {
         Lexer::lex(input).into_iter().map(|token| token.value).collect()
-    }
-
-    #[test]
-    fn numeric_separator_spans() {
-        let tokens = Lexer::lex("1_000 x");
-
-        assert_eq!((tokens[0].span.start, tokens[0].span.end), (0, 5));
-        assert_eq!(tokens[1].span.start, 6);
-    }
-
-    #[test]
-    fn invalid_number_tokens() {
-        assert_eq!(values("0x"), [Token::InvalidNumber(String::from("0x")), Token::EOF]);
-        assert_eq!(values("0xFFFFFFFFFFFFFFFFFF"), [
-            Token::InvalidNumber(String::from("0xFFFFFFFFFFFFFFFFFF")),
-            Token::EOF
-        ]);
-        assert_eq!(values("99999999999999999999"), [
-            Token::InvalidNumber(String::from("99999999999999999999")),
-            Token::EOF
-        ]);
     }
 
     #[test]
@@ -792,6 +829,14 @@ mod tests {
     }
 
     #[test]
+    fn numeric_separator_spans() {
+        let tokens = Lexer::lex("1_000 x");
+
+        assert_eq!((tokens[0].span.start, tokens[0].span.end), (0, 5));
+        assert_eq!(tokens[1].span.start, 6);
+    }
+
+    #[test]
     #[allow(clippy::literal_string_with_formatting_args)]
     fn template_format_specifiers() {
         let spec_of = |source: &str| {
@@ -823,5 +868,54 @@ mod tests {
 
         assert_eq!(parts.len(), 4);
         assert!(matches!(parts[2], TemplatePart::Text(ref text) if text == " and "));
+    }
+
+    #[test]
+    fn invalid_number_tokens() {
+        assert_eq!(values("0x"), [Token::InvalidNumber(String::from("0x")), Token::EOF]);
+        assert_eq!(values("0xFFFFFFFFFFFFFFFFFF"), [
+            Token::InvalidNumber(String::from("0xFFFFFFFFFFFFFFFFFF")),
+            Token::EOF
+        ]);
+        assert_eq!(values("99999999999999999999"), [
+            Token::InvalidNumber(String::from("99999999999999999999")),
+            Token::EOF
+        ]);
+    }
+
+    #[test]
+    fn dots_after_numbers() {
+        assert!(matches!(values("1..2").as_slice(), [
+            Token::Number(..),
+            Token::DotDot,
+            Token::Number(..),
+            Token::EOF
+        ]));
+        assert!(matches!(values("1..=2").as_slice(), [
+            Token::Number(..),
+            Token::DotDotEq,
+            Token::Number(..),
+            Token::EOF
+        ]));
+        assert!(matches!(values("a ..= b").as_slice(), [
+            Token::Ident(_),
+            Token::DotDotEq,
+            Token::Ident(_),
+            Token::EOF
+        ]));
+        assert!(matches!(values("1.len").as_slice(), [
+            Token::Number(..),
+            Token::Dot,
+            Token::Ident(_),
+            Token::EOF
+        ]));
+        assert!(matches!(values("1.5").as_slice(), [Token::Number(number, None), Token::EOF] if number.value == NumberToken::Float(1.5)));
+        // A second dot ends the number.
+        assert!(matches!(values("1.5.2").as_slice(), [
+            Token::Number(..),
+            Token::Dot,
+            Token::Number(..),
+            Token::EOF
+        ]));
     }
 }

@@ -26,75 +26,69 @@ impl Parse for NameValue {
 }
 
 #[derive(Debug, Clone, PartialEq, PartialOrd, Hash)]
+pub enum NodeChild {
+    Node(NodeExpr),
+}
+
+impl NodeChild {
+    fn parse_next(parser: &mut Parser) -> ParseResult<Option<Positioned<Self>>> {
+        if parser.check_if(Token::is_ident) || parser.check(&Token::Super) {
+            let name =
+                Ident::parse(parser).or_else(|_| parser.consume_map(|token| if matches!(token, Token::Super) { Some(Ident::new("super")) } else { None }))?;
+            let path = TypePathExpr::parse(TypePathSegment::parse_from(name, parser, false)?, parser, false)?;
+
+            Ok(Some(parser.nested(|parser| NodeExpr::parse(path, parser))?.map(Self::Node)))
+        } else {
+            Ok(None)
+        }
+    }
+
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Hash)]
 pub struct NodeExpr {
     pub name: Positioned<TypePathExpr>,
-    pub from: Option<(Positioned<Box<Expr>>, Positioned<Ident>)>,
     pub properties: Vec<Positioned<NameValue>>,
-    pub children: Positioned<Vec<Positioned<Self>>>,
+    pub children: Positioned<Vec<Positioned<NodeChild>>>,
 }
 
 impl NodeExpr {
     pub fn parse(name: Positioned<TypePathExpr>, parser: &mut Parser) -> ParseResult<Positioned<Self>> {
-        parser.verify_if(|t| matches!(t, Token::BraceOpen | Token::From | Token::Less))?;
-
-        let from = if parser.try_consume(&Token::From) {
-            parser.consume(&Token::Less)?;
-
-            let target = Expr::parse(parser)?.map(Box::new);
-
-            parser.consume(&Token::As)?;
-
-            let ty = Ident::parse(parser)?;
-
-            parser.consume(&Token::Greater)?;
-
-            Some((target, ty))
-        } else {
-            None
-        };
-
         parser.consume(&Token::BraceOpen)?;
 
         let mut properties = Vec::new();
-        let mut children = Vec::new();
-        let mut is_property_parsing = true;
         let mut last_comma = None;
 
-        loop {
-            if parser.check_if(Token::is_ident) {
-                if is_property_parsing {
-                    if parser.check2_one_of(&[Token::BraceOpen, Token::PathSep, Token::From, Token::Less]) {
-                        is_property_parsing = false;
-
-                        continue;
-                    } else if parser.check2(&Token::Colon) && last_comma.is_none_or(|last_comma| last_comma) {
-                        let name = Ident::parse(parser)?;
-
-                        parser.consume(&Token::Colon)?;
-
-                        let value = Expr::parse(parser)?;
-                        let width = name.between(&value);
-
-                        properties.push(width.wrap(NameValue { name, value: Some(value) }));
-                    } else if last_comma.is_none_or(|last_comma| last_comma) {
-                        let name = Ident::parse(parser)?;
-
-                        properties.push(name.inner_map(|name| NameValue { name, value: None }));
-                    }
-
-                    last_comma = Some(parser.try_consume(&Token::Comma));
-                } else {
-                    let name = Ident::parse(parser)
-                        .or_else(|_| parser.consume_map(|token| if matches!(token, Token::Super) { Some(Ident::new("super")) } else { None }))?;
-
-                    children.push(Self::parse(
-                        TypePathExpr::parse(TypePathSegment::parse_from(name, parser, false)?, parser, false)?,
-                        parser,
-                    )?);
-                }
-            } else {
-                break;
+        // Properties come first, until something starts a child.
+        while parser.check_if(Token::is_ident) && !parser.check2_one_of(&[Token::BraceOpen, Token::PathSep, Token::Less]) {
+            // Properties are separated by commas: without one, this is an
+            // error (nothing else would consume the name).
+            if last_comma == Some(false) {
+                parser.consume(&Token::Comma)?;
             }
+
+            if parser.check2(&Token::Colon) {
+                let name = Ident::parse(parser)?;
+
+                parser.consume(&Token::Colon)?;
+
+                let value = Expr::parse(parser)?;
+                let width = name.between(&value);
+
+                properties.push(width.wrap(NameValue { name, value: Some(value) }));
+            } else {
+                let name = Ident::parse(parser)?;
+
+                properties.push(name.inner_map(|name| NameValue { name, value: None }));
+            }
+
+            last_comma = Some(parser.try_consume(&Token::Comma));
+        }
+
+        let mut children = Vec::new();
+
+        while let Some(child) = NodeChild::parse_next(parser)? {
+            children.push(child);
         }
 
         let end = parser.consume(&Token::BraceClose)?;
@@ -107,7 +101,6 @@ impl NodeExpr {
 
         Ok(name.span.between(end.span).wrap(Self {
             name,
-            from,
             properties,
             children,
         }))

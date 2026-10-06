@@ -1,3 +1,5 @@
+#![allow(missing_docs)]
+
 mod format_spec;
 pub mod limits;
 mod maybe_positioned;
@@ -25,32 +27,59 @@ pub enum LangItem {
     Option,
     OptionSome,
     OptionNone,
+    Result,
+    Container,
+    ContainerChildren,
+    ContainerSetChildren,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum UnaryOperator {
+    Not,
+    Neg,
+}
+
+impl fmt::Display for UnaryOperator {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Not => write!(f, "!"),
+            Self::Neg => write!(f, "-"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Operator {
-    Assign,           // =
-    Add,              // +
-    AddAssign,        // +=
-    Sub,              // -
-    SubAssign,        // -=
-    Mul,              // *
-    MulAssign,        // *=
-    Div,              // /
-    DivAssign,        // /=
-    Equal,            // ==
-    NotEqual,         // !=
-    LessThan,         // <
-    LessThanEqual,    // <=
-    GreaterThan,      // >
-    GreaterThanEqual, // >=
-    And,              // &&
-    Or,               // ||
-    BitAnd,           // &
-    BitAndAssign,     // &=
-    BitOr,            // |
-    BitOrAssign,      // |=
-    Is,               // is
+    Assign,
+    Add,
+    AddAssign,
+    Sub,
+    SubAssign,
+    Mul,
+    MulAssign,
+    Div,
+    DivAssign,
+    Rem,
+    RemAssign,
+    Equal,
+    NotEqual,
+    LessThan,
+    LessThanEqual,
+    GreaterThan,
+    GreaterThanEqual,
+    And,
+    Or,
+    BitAnd,
+    BitAndAssign,
+    BitOr,
+    BitOrAssign,
+    BitXor,
+    BitXorAssign,
+    Shl,
+    ShlAssign,
+    Shr,
+    ShrAssign,
+    Is,
 }
 
 impl Operator {
@@ -60,8 +89,12 @@ impl Operator {
             Self::SubAssign => Some(Self::Sub),
             Self::MulAssign => Some(Self::Mul),
             Self::DivAssign => Some(Self::Div),
+            Self::RemAssign => Some(Self::Rem),
             Self::BitAndAssign => Some(Self::BitAnd),
             Self::BitOrAssign => Some(Self::BitOr),
+            Self::BitXorAssign => Some(Self::BitXor),
+            Self::ShlAssign => Some(Self::Shl),
+            Self::ShrAssign => Some(Self::Shr),
             _ => None,
         }
     }
@@ -71,7 +104,7 @@ impl Operator {
     }
 
     pub const fn produce_same_type(&self) -> bool {
-        matches!(self, Self::Add | Self::Sub | Self::Mul | Self::Div)
+        matches!(self, Self::Add | Self::Sub | Self::Mul | Self::Div | Self::Rem)
     }
 }
 
@@ -87,6 +120,8 @@ impl fmt::Display for Operator {
             Self::MulAssign => "*=",
             Self::Div => "/",
             Self::DivAssign => "/=",
+            Self::Rem => "%",
+            Self::RemAssign => "%=",
             Self::Equal => "==",
             Self::NotEqual => "!=",
             Self::LessThan => "<",
@@ -99,6 +134,12 @@ impl fmt::Display for Operator {
             Self::BitAndAssign => "&=",
             Self::BitOr => "|",
             Self::BitOrAssign => "|=",
+            Self::BitXor => "^",
+            Self::BitXorAssign => "^=",
+            Self::Shl => "<<",
+            Self::ShlAssign => "<<=",
+            Self::Shr => ">>",
+            Self::ShrAssign => ">>=",
             Self::Is => "is",
         })
     }
