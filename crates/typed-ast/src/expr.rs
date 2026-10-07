@@ -740,39 +740,43 @@ impl Expr<FirstPass> {
         };
 
         let value = if let Some(element) = element {
-            let mut elements = Vec::with_capacity(count);
+            if children.value.iter().all(|child| matches!(child.value, NodeChild::Node(_))) {
+                let mut elements = Vec::with_capacity(count);
 
-            // Every child is checked against the element type, so children
-            // of different types implementing a trait can be given
-            // together.
-            for child in children.value {
-                let NodeChild::Node(node) = child.value;
-                let child = Self::from_parsed(mollie_parser::Expr::Node(node), ast, context, child.span);
+                // Every child is checked against the element type, so children
+                // of different types implementing a trait can be given
+                // together.
+                for child in children.value {
+                    let NodeChild::Node(node) = child.value else { unreachable!() };
+                    let child = Self::from_parsed(mollie_parser::Expr::Node(node), ast, context, child.span);
 
-                if let Err(err) = context.type_solver.unify(UnifyArgs {
-                    expected: element,
-                    found: ast[child].ty,
-                }) {
-                    let err = err.into_type_error(&mut context.type_solver);
+                    if let Err(err) = context.type_solver.unify(UnifyArgs {
+                        expected: element,
+                        found: ast[child].ty,
+                    }) {
+                        let err = err.into_type_error(&mut context.type_solver);
 
-                    context.type_solver.error(err, ModuleSpan(ast.module, ast[child].span));
+                        context.type_solver.error(err, ModuleSpan(ast.module, ast[child].span));
+                    }
+
+                    elements.push(child);
                 }
 
-                elements.push(child);
+                let ty = context
+                    .type_solver
+                    .add_info(TypeInfo::Array(ArrayTypeInfo { element, kind: ArrayKindInfo::Literal(count) }), Some(span));
+
+                ast.add_expr(
+                    Self::Array {
+                        element,
+                        elements: elements.into_boxed_slice(),
+                    },
+                    ty,
+                    span,
+                )
+            } else {
+                Self::children_with_control_flow(children, element, ast, context)
             }
-
-            let ty = context
-                .type_solver
-                .add_info(TypeInfo::Array(ArrayTypeInfo { element, kind: ArrayKindInfo::Literal(count) }), Some(span));
-
-            ast.add_expr(
-                Self::Array {
-                    element,
-                    elements: elements.into_boxed_slice(),
-                },
-                ty,
-                span,
-            )
         } else if count > 1 {
             let error = context
                 .type_solver
@@ -782,9 +786,7 @@ impl Expr<FirstPass> {
         } else {
             let child = children.value.into_iter().next().expect("children aren't empty");
 
-            let NodeChild::Node(node) = child.value;
-
-            Self::from_parsed_expecting(mollie_parser::Expr::Node(node), expected, ast, context, child.span)
+            Self::single_child(child, expected, ast, context)
         };
 
         // The container decides the type, e.g. children of different types
@@ -799,6 +801,181 @@ impl Expr<FirstPass> {
         }
 
         value
+    }
+
+    fn single_child(
+        child: Positioned<mollie_parser::NodeChild>,
+        expected: TypeInfoRef,
+        ast: &mut TypedAST<FirstPass>,
+        context: &mut TypedASTContextRef<'_>,
+    ) -> ExprRef {
+        use mollie_parser::NodeChild;
+
+        let span = child.span;
+        let error = |error: TypeError, at: Span, ast: &mut TypedAST<FirstPass>, context: &mut TypedASTContextRef<'_>| {
+            let error = context.type_solver.error(error, ModuleSpan(ast.module, at));
+
+            ast.add_expr(Self::Error(error), expected, at)
+        };
+
+        match child.value {
+            NodeChild::Node(node) => Self::from_parsed_expecting(mollie_parser::Expr::Node(node), expected, ast, context, span),
+            NodeChild::Expr(expr) => Self::from_parsed_expecting(expr, expected, ast, context, span),
+            NodeChild::For { .. } => error(TypeError::RepeatedChild, span, ast, context),
+            NodeChild::If { otherwise: None, .. } => error(TypeError::ConditionalChild, span, ast, context),
+            NodeChild::If {
+                condition,
+                then,
+                otherwise: Some(otherwise),
+            } => {
+                let condition_span = condition.span;
+                let condition = Self::from_parsed(condition.value, ast, context, condition_span);
+                let bool_ty = context.type_solver.add_info(TypeInfo::Primitive(PrimitiveType::Bool), None);
+
+                if let Err(err) = context.type_solver.unify(UnifyArgs {
+                    expected: bool_ty,
+                    found: ast[condition].ty,
+                }) {
+                    let err = err.into_type_error(&mut context.type_solver);
+
+                    context.type_solver.error(err, ModuleSpan(ast.module, condition_span));
+                }
+
+                let branch = |children: Positioned<Vec<Positioned<NodeChild>>>, ast: &mut TypedAST<FirstPass>, context: &mut TypedASTContextRef<'_>| {
+                    let count = children.value.len();
+                    let value = if count == 1 {
+                        let child = Self::single_child(children.value.into_iter().next().expect("one child"), expected, ast, context);
+
+                        if let Err(err) = context.type_solver.unify(UnifyArgs {
+                            expected,
+                            found: ast[child].ty,
+                        }) {
+                            let err = err.into_type_error(&mut context.type_solver);
+
+                            context.type_solver.error(err, ModuleSpan(ast.module, ast[child].span));
+                        }
+
+                        child
+                    } else {
+                        error(TypeError::TooManyChildren { found: count }, children.span, ast, context)
+                    };
+
+                    // A block of the expected type converts the child to it.
+                    ast.add_block(
+                        Block {
+                            stmts: Box::new([]),
+                            expr: Some(value),
+                        },
+                        expected,
+                        children.span,
+                    )
+                };
+                let block = branch(then, ast, context);
+                let otherwise_span = otherwise.span;
+                let otherwise = branch(otherwise, ast, context);
+                let otherwise = ast.add_expr(Self::Block(otherwise), expected, otherwise_span);
+
+                ast.add_expr(
+                    Self::IfElse {
+                        condition,
+                        block,
+                        otherwise: Some(otherwise),
+                    },
+                    expected,
+                    span,
+                )
+            }
+        }
+    }
+
+    fn children_with_control_flow(
+        children: Positioned<Vec<Positioned<mollie_parser::NodeChild>>>,
+        element: TypeInfoRef,
+        ast: &mut TypedAST<FirstPass>,
+        context: &mut TypedASTContextRef<'_>,
+    ) -> ExprRef {
+        use mollie_parser::{BlockExpr, CallArg, ForInExpr, FuncCallExpr, Ident, IfElseExpr, IndexExpr, IndexTarget, NodeChild, Stmt as ParsedStmt};
+
+        fn pushes(children: Vec<Positioned<NodeChild>>, name: &str) -> Vec<Positioned<ParsedStmt>> {
+            let block = |children: Positioned<Vec<Positioned<NodeChild>>>| {
+                children.span.wrap(BlockExpr {
+                    stmts: pushes(children.value, name),
+                    final_stmt: None,
+                })
+            };
+
+            children
+                .into_iter()
+                .map(|child| {
+                    let span = child.span;
+                    let push = |value: mollie_parser::Expr| {
+                        mollie_parser::Expr::FunctionCall(FuncCallExpr {
+                            function: Box::new(span.wrap(mollie_parser::Expr::Index(IndexExpr {
+                                target: Box::new(span.wrap(mollie_parser::Expr::Ident(Ident::new(name)))),
+                                index: span.wrap(IndexTarget::Named(Ident::new("push"))),
+                            }))),
+                            args: span.wrap(vec![span.wrap(CallArg {
+                                name: None,
+                                value: span.wrap(value),
+                            })]),
+                        })
+                    };
+                    let expr = match child.value {
+                        NodeChild::Node(node) => push(mollie_parser::Expr::Node(node)),
+                        NodeChild::Expr(expr) => push(expr),
+                        NodeChild::If { condition, then, otherwise } => mollie_parser::Expr::IfElse(IfElseExpr {
+                            condition: Box::new(condition),
+                            block: block(then),
+                            else_block: otherwise.map(|otherwise| Box::new(block(otherwise).map(mollie_parser::Expr::Block))),
+                        }),
+                        NodeChild::For { name: item, target, body } => mollie_parser::Expr::ForIn(ForInExpr {
+                            label: None,
+                            name: item,
+                            target: Box::new(target),
+                            block: block(body),
+                        }),
+                    };
+
+                    span.wrap(ParsedStmt::Expression(expr))
+                })
+                .collect()
+        }
+
+        let span = children.span;
+        let name = format!("<children {}>", span.start);
+        let ty = context.type_solver.add_info(TypeInfo::Array(ArrayTypeInfo { element, kind: ArrayKindInfo::Growable }), Some(span));
+        let empty = ast.add_expr(
+            Self::Array {
+                element,
+                elements: Box::new([]),
+            },
+            ty,
+            span,
+        );
+
+        context.type_solver.set_var_with_mutability(&name, ty, true);
+
+        let declaration = ast.add_stmt(Stmt::NewVar {
+            mutable: true,
+            name: name.clone(),
+            value: empty,
+        });
+        let desugared = mollie_parser::Expr::Block(BlockExpr {
+            stmts: pushes(children.value, &name),
+            final_stmt: Some(Box::new(
+                span.wrap(ParsedStmt::Expression(mollie_parser::Expr::Ident(Ident::new(name.as_str())))),
+            )),
+        });
+        let lowered = Self::from_parsed(desugared, ast, context, span);
+
+        // The array is declared first, in the block.
+        if let Self::Block(block) = ast[lowered].value {
+            let stmts = std::iter::once(declaration).chain(ast.blocks[block].value.stmts.iter().copied()).collect();
+
+            ast.blocks[block].value.stmts = stmts;
+        }
+
+        lowered
     }
 
     fn container_impl(ty: TypeInfoRef, context: &mut TypedASTContextRef<'_>, span: ModuleSpan) -> Option<(ImplRef, TypeInfoRef, Box<[TypeInfoRef]>)> {

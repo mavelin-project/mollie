@@ -243,7 +243,9 @@ impl<'a, 'b> Formatter<'a, 'b> {
 
                     // `if`, `for` and `{ expression }` children can't be
                     // formatted yet.
-                    let mollie_parser::NodeChild::Node(node) = &item.value;
+                    let mollie_parser::NodeChild::Node(node) = &item.value else {
+                        return Err(fmt::Error);
+                    };
 
                     write_sep = me.tracked_lines(|me| me.fmt_node_expr(node))? > 1;
                 }

@@ -434,6 +434,68 @@ mod tests {
         }
     }
 
+    #[test]
+    fn closure_fields() {
+        let node = parse_node("Button { on_click => { play(); }, on_change(value) => { value }, on_drag[start = x, game](dx, dy) => { dx } }");
+
+        assert_eq!(node.properties.len(), 3);
+
+        let value = |index: usize| node.properties[index].value.value.as_ref().map(|value| &value.value);
+
+        assert!(matches!(value(0), Some(Expr::Closure(closure)) if closure.args.value.is_empty()));
+        assert!(matches!(value(1), Some(Expr::Closure(closure)) if closure.args.value.len() == 1));
+
+        // Bindings are `let`s of a block whose value is the closure.
+        let Some(Expr::Block(block)) = value(2) else {
+            panic!("expected a block: {:?}", value(2));
+        };
+
+        assert_eq!(block.stmts.len(), 2);
+        assert!(block.stmts.iter().all(|stmt| matches!(stmt.value, crate::Stmt::VariableDecl(_))));
+        assert!(
+            matches!(&block.final_stmt.as_ref().map(|stmt| &stmt.value), Some(crate::Stmt::Expression(Expr::Closure(closure))) if closure.args.value.len() == 2)
+        );
+        assert!(node.children.value.is_empty());
+    }
+
+    #[test]
+    fn closure_fields_before_children() {
+        let node = parse_node("Button { on_click => { play(); } Label { text: \"Play\" } }");
+
+        assert_eq!(node.properties.len(), 1);
+        assert!(matches!(&node.children.value[..], [child] if matches!(child.value, crate::NodeChild::Node(_))));
+    }
+
+    #[test]
+    fn control_flow_in_children() {
+        use crate::NodeChild;
+
+        let node = parse_node(
+            "Column { spacing: 2.0, Title {} if !loaded { Spinner {} } else if failed { Error {} } else { Play {} Quit {} } for item in items { Row { Text { content: item } } } { footer(game) } }",
+        );
+
+        assert_eq!(node.properties.len(), 1);
+
+        let children = &node.children.value;
+
+        assert_eq!(children.len(), 4);
+        assert!(matches!(children[0].value, NodeChild::Node(_)));
+
+        let NodeChild::If { condition, then, otherwise } = &children[1].value else {
+            panic!("expected `if`: {:?}", children[1]);
+        };
+
+        assert!(matches!(condition.value, Expr::Unary(_)));
+        assert_eq!(then.value.len(), 1);
+
+        // `else if` is an `else` with a single `if`.
+        let otherwise = otherwise.as_ref().expect("`else`");
+
+        assert!(matches!(&otherwise.value[..], [child] if matches!(&child.value, NodeChild::If { otherwise: Some(last), .. } if last.value.len() == 2)));
+        assert!(matches!(&children[2].value, NodeChild::For { body, .. } if body.value.len() == 1));
+        assert!(matches!(children[3].value, NodeChild::Expr(Expr::Block(_))));
+    }
+
     fn parse_stmts(source: &str) -> crate::ParseResult<Vec<crate::Stmt>> {
         let mut tokens = Lexer::lex(source);
         let mut parser = Parser::new(&mut tokens);
