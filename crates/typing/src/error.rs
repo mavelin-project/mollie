@@ -132,6 +132,9 @@ pub enum TypeError {
     PatternMismatch {
         ty: TypeRef,
     },
+    NotTryable {
+        ty: TypeRef,
+    },
     ReturnOutsideFunction,
     ConstCycle {
         name: String,
@@ -263,6 +266,7 @@ impl TypeError {
             Self::InvalidProperty { message } | Self::InvalidArray { message } => message.clone(),
             Self::RepeatedChild => String::from("`for` can't give the only child of a container"),
             Self::PatternMismatch { ty } => format!("pattern can't match values of `{}`", tcx.display_of(*ty)),
+            Self::NotTryable { ty } => format!("`?` can't be applied to `{}`", tcx.display_of(*ty)),
             Self::ReturnOutsideFunction => String::from("`return` outside of a function"),
             Self::ConstCycle { name } => format!("constant `{name}` depends on itself"),
             Self::InstantiationLimit => String::from("generic code is instantiated with too large types, or too many times"),

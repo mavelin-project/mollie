@@ -96,6 +96,7 @@ impl Diagnostic {
             TypeError::NotContainer { ty } => format!("`{}` can't have children", tcx.display_of(*ty)),
             TypeError::TooManyChildren { found } => format!("expected a single child, found {found}"),
             TypeError::PatternMismatch { ty } => format!("pattern can't match values of `{}`", tcx.display_of(*ty)),
+            TypeError::NotTryable { ty } => format!("`?` can't be applied to `{}`", tcx.display_of(*ty)),
             TypeError::ReturnOutsideFunction => String::from("`return` outside of a function"),
             other => other.message(tcx),
         }
@@ -176,6 +177,9 @@ impl Diagnostic {
             TypeError::InvalidProperty { .. } => String::from("this property"),
             TypeError::RepeatedChild => String::from("this type accepts only one child; give it a container of several children"),
             TypeError::PatternMismatch { .. } => String::from("this pattern"),
+            TypeError::NotTryable { .. } => {
+                String::from("`?` works on a `Result` in a function returning a `Result`, or on an `Option` in a function returning an `Option`")
+            }
             TypeError::ReturnOutsideFunction => String::from("only functions and closures can return"),
             TypeError::BreakOutsideLoop => String::from("only loops can be left with `break` and `continue`"),
             TypeError::ExternOutsideStub => String::from("give the function a body"),

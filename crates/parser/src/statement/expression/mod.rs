@@ -62,6 +62,7 @@ pub enum Precedence {
     PUnary,
     PCall,
     PIndex,
+    PTry,
 }
 
 impl Precedence {
@@ -96,6 +97,7 @@ impl Precedence {
             Token::PercentEq => (Self::PAssign, Some(Operator::RemAssign)),
             Token::ParenOpen => (Self::PCall, None),
             Token::BracketOpen | Token::Dot => (Self::PIndex, None),
+            Token::Question => (Self::PTry, None),
             Token::DotDot | Token::DotDotEq => (Self::PRange, None),
             Token::Is => (Self::PCheck, None),
             Token::As => (Self::PCast, None),
@@ -159,6 +161,11 @@ fn go_parse_pratt_expr(parser: &mut Parser, precedence: Precedence, mut left: Po
             Precedence::PCall if precedence < Precedence::PCall => FuncCallExpr::parse(parser, left)?.map(Expr::FunctionCall),
             Precedence::PIndex if precedence < Precedence::PIndex => IndexExpr::parse(parser, left)?.map(Expr::Index),
             Precedence::PRange if precedence < Precedence::PRange => RangeExpr::parse(parser, left, is_limited_expr)?.map(Expr::Range),
+            Precedence::PTry if precedence < Precedence::PTry => {
+                let question = parser.consume(&Token::Question)?;
+
+                left.between(&question).wrap(Expr::Try(Box::new(left)))
+            }
             ref peek_precedence if precedence < *peek_precedence => BinaryExpr::parse(parser, left, is_limited_expr)?.map(Expr::Binary),
             _ => return Ok(left),
         };
@@ -184,6 +191,7 @@ pub enum Expr {
     Loop(LoopExpr),
     Break(BreakExpr),
     Continue(ContinueExpr),
+    Try(Box<Positioned<Self>>),
     Return(Option<Box<Positioned<Self>>>),
     While(WhileExpr),
     Block(BlockExpr),

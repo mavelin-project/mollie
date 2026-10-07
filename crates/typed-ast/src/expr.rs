@@ -594,6 +594,90 @@ impl Expr<FirstPass> {
         ast.add_expr(Self::Panic(message), ty, span)
     }
 
+    fn lower_try(
+        target: Positioned<mollie_parser::Expr>,
+        expected: Option<TypeInfoRef>,
+        ast: &mut TypedAST<FirstPass>,
+        context: &mut TypedASTContextRef<'_>,
+        span: Span,
+    ) -> ExprRef {
+        use mollie_parser::{Ident, IsPattern as Pattern, MatchArm, NameValue, NameValuePattern, NodeExpr, TypePathExpr, TypePathSegment, TypePattern};
+
+        let target = Self::from_parsed(target.value, ast, context, target.span);
+        let registry = &context.type_solver.context;
+        let (option, result) = (registry.get_adt_item(LangItem::Option), registry.get_adt_item(LangItem::Result));
+        let target_adt = IsPattern::adt_of(context, ast[target].ty).map(|(adt, _)| adt);
+        let returns_adt = context.returns.and_then(|returns| IsPattern::adt_of(context, returns)).map(|(adt, _)| adt);
+
+        let at = |value| span.wrap(value);
+        let path = |name: &str| {
+            span.wrap(TypePathExpr {
+                segments: vec![span.wrap(TypePathSegment {
+                    name: span.wrap(Ident::new(name)),
+                    args: None,
+                })],
+            })
+        };
+        let fields = |name: &str| {
+            Some(span.wrap(TypePattern::Values(vec![span.wrap(NameValuePattern {
+                name: span.wrap(Ident::new(name)),
+                value: None,
+            })])))
+        };
+        let arm = |pattern: Pattern, body: mollie_parser::Expr| {
+            span.wrap(MatchArm {
+                pattern: span.wrap(pattern),
+                guard: None,
+                body: span.wrap(body),
+            })
+        };
+
+        let (success, failure) = match (target_adt, returns_adt) {
+            (Some(adt), Some(returns)) if Some(adt) == result && adt == returns => (
+                "Ok",
+                arm(
+                    Pattern::Type {
+                        ty: path("Err"),
+                        pattern: fields("error"),
+                    },
+                    mollie_parser::Expr::Return(Some(Box::new(at(mollie_parser::Expr::Node(NodeExpr {
+                        name: path("Err"),
+                        properties: vec![span.wrap(NameValue {
+                            name: span.wrap(Ident::new("error")),
+                            value: None,
+                        })],
+                        children: span.wrap(Vec::new()),
+                    }))))),
+                ),
+            ),
+            (Some(adt), Some(returns)) if Some(adt) == option && adt == returns => (
+                "Some",
+                arm(
+                    Pattern::Type {
+                        ty: path("None"),
+                        pattern: None,
+                    },
+                    mollie_parser::Expr::Return(Some(Box::new(at(mollie_parser::Expr::Ident(Ident::new("None")))))),
+                ),
+            ),
+            _ => {
+                let ty = context.type_solver.solve(ast[target].ty);
+
+                return Self::error_expr(TypeError::NotTryable { ty }, ast, context, span);
+            }
+        };
+
+        let success = arm(
+            Pattern::Type {
+                ty: path(success),
+                pattern: fields("value"),
+            },
+            mollie_parser::Expr::Ident(Ident::new("value")),
+        );
+
+        Self::lower_match_on(target, vec![success, failure], expected, ast, context, span)
+    }
+
     fn lower_match_on(
         target: ExprRef,
         match_arms: Vec<Positioned<mollie_parser::MatchArm>>,
@@ -3507,6 +3591,7 @@ impl FromParsed<mollie_parser::Expr, ExprRef> for Expr<FirstPass> {
 
                     ast.add_expr(Self::Return(value), ty, span)
                 }
+                mollie_parser::Expr::Try(target) => Self::lower_try(*target, expected, ast, context, span),
                 mollie_parser::Expr::Cast(expr, new_type) => {
                     // A number cast to a float (`0.1 as f64`) is a literal of
                     // it: not an `f32` first, which would round it.

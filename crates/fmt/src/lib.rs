@@ -366,6 +366,10 @@ impl<'a, 'b> Formatter<'a, 'b> {
                     None => Ok(()),
                 }
             }
+            Expr::Try(value) => {
+                self.fmt_operand(&value.value)?;
+                self.f.write_str("?")
+            }
             Expr::Return(value) => {
                 self.f.write_str("return")?;
 
@@ -427,6 +431,7 @@ impl<'a, 'b> Formatter<'a, 'b> {
                 | Expr::Ident(_)
                 | Expr::This
                 | Expr::Nothing
+                | Expr::Try(_)
         ) {
             self.fmt_expr(expr)
         } else {
@@ -564,6 +569,55 @@ impl<'a, 'b> Formatter<'a, 'b> {
                 self.f.write_str(";")
             }
             _ => Err(fmt::Error),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::fmt;
+
+    use mollie_parser::Parse;
+
+    use crate::Formatter;
+
+    struct Formatted<'a>(&'a mollie_parser::Expr);
+
+    impl fmt::Display for Formatted<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            Formatter::new(f).fmt_expr(self.0)
+        }
+    }
+
+    fn format(source: &str) -> String {
+        let expr = mollie_parser::Expr::parse_value(source).unwrap_or_else(|error| panic!("`{source}` must parse: {error}"));
+
+        Formatted(&expr.value).to_string()
+    }
+
+    #[test]
+    #[allow(clippy::literal_string_with_formatting_args)]
+    fn format_round_trip() {
+        for source in [
+            "a + b * c",
+            "(a + b) * c",
+            "-x + !y",
+            "f(1, name: \"a\\\"b\", [1.0, 2.5])",
+            "items[i].value?",
+            "x as f32 + 1u8",
+            "value is Option::Some { value: 1 } && other is None",
+            "if a { b } else if c { d } else { e }",
+            "match x { Some { value } if value > 1 => value, _ => 0 }",
+            "'outer: for i in 0..=10 { let mut y: i32 = i; while y > 0 { y -= 1; } break 'outer y; }",
+            "|a, b| { a + b }",
+            "\"text ${x:>4} \\${not} ${y}\"",
+            "loop { continue; }",
+            "loop { let x: i32; x = 1; break; }",
+            "()",
+        ] {
+            let once = format(source);
+
+            assert_eq!(format(&once), once, "formatting `{source}` isn't stable");
         }
     }
 }
