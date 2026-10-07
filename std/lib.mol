@@ -6,4 +6,5 @@ pub module iter;
 pub module container;
 pub module range;
 pub module math;
+pub module string;
 pub module prelude;

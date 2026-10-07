@@ -638,8 +638,9 @@ fn operator_supports(operator: Operator, ty: &Type) -> bool {
             // `wrapping_shl`).
             Operator::Rem | Operator::Shl | Operator::Shr => primitive.is_num(),
             Operator::Sub | Operator::Mul | Operator::Div => primitive.is_num() || primitive.is_float(),
+            // Strings are ordered by their bytes.
             Operator::LessThan | Operator::LessThanEqual | Operator::GreaterThan | Operator::GreaterThanEqual => {
-                primitive.is_num() || primitive.is_float()
+                primitive.is_num() || primitive.is_float() || *primitive == PrimitiveType::String
             }
             Operator::BitAnd | Operator::BitOr | Operator::BitXor => primitive.is_num() || *primitive == PrimitiveType::Bool,
             Operator::And | Operator::Or => *primitive == PrimitiveType::Bool,

@@ -456,6 +456,28 @@ impl<ML: ModuleLoader> Compiler<ML> {
         compiler.inner.runtime.str_format_f64 = compiler.import_wrapped("molstr_format_f64", &[ir_types::F64, ir_types::I64], &[ptr_type])?;
         compiler.inner.runtime.str_format_str = compiler.import_wrapped("molstr_format_str", &[ptr_type, ir_types::I64], &[ptr_type])?;
 
+        // Built-ins implemented by the runtime. Those allocating go through
+        // wrappers recording the caller's frame.
+        for builtin in runtime::builtins() {
+            let ir_type = |value: runtime::Value| match value {
+                runtime::Value::Ptr => ptr_type,
+                runtime::Value::I8 => ir_types::I8,
+                runtime::Value::I32 => ir_types::I32,
+                runtime::Value::I64 => ir_types::I64,
+                runtime::Value::F32 => ir_types::F32,
+                runtime::Value::F64 => ir_types::F64,
+            };
+            let params = builtin.params.iter().map(|&value| ir_type(value)).collect::<Vec<_>>();
+            let returns = builtin.returns.map(ir_type).into_iter().collect::<Vec<_>>();
+            let id = if builtin.allocates {
+                compiler.import_wrapped(builtin.symbol, &params, &returns)?
+            } else {
+                compiler.import_fn(builtin.symbol, params, returns)?
+            };
+
+            compiler.inner.builtins.insert(builtin.name, id);
+        }
+
         // Allocations may collect garbage, so they go through wrappers
         // recording the caller's frame.
         let alloc = compiler.import_fn("molalloc", [ptr_type], [ptr_type])?;

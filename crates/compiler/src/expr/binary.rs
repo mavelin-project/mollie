@@ -143,6 +143,20 @@ impl<M: Module> FunctionCompiler<'_, M> {
                         self.fn_builder.ins().bxor_imm_u(equal, 1)
                     })
                 }
+                // Ordered by bytes: compared to the result of `compare` (-1,
+                // 0 or 1).
+                Operator::LessThan | Operator::LessThanEqual | Operator::GreaterThan | Operator::GreaterThanEqual => {
+                    let compare = self.compiler.builtins["string_compare"];
+                    let order = self.call_unchecked(compare, &[lhs, rhs])[0];
+                    let condition = match operator {
+                        Operator::LessThan => IntCC::SignedLessThan,
+                        Operator::LessThanEqual => IntCC::SignedLessThanOrEqual,
+                        Operator::GreaterThan => IntCC::SignedGreaterThan,
+                        _ => IntCC::SignedGreaterThanOrEqual,
+                    };
+
+                    Ok(self.fn_builder.ins().icmp_imm_s(condition, order, 0))
+                }
                 _ => Err(unsupported()),
             };
         }
