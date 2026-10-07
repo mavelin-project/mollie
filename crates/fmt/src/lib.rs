@@ -313,6 +313,24 @@ impl<'a, 'b> Formatter<'a, 'b> {
                     None => Ok(()),
                 }
             }
+            Expr::Match(match_expr) => {
+                self.f.write_str("match ")?;
+                self.fmt_expr(&match_expr.target.value)?;
+                self.f.write_str(" ")?;
+                self.in_block('{', '}', match_expr.arms.value.is_empty(), |me| {
+                    me.fmt_separated_by(&match_expr.arms.value, ",", true, |me, arm| {
+                        me.fmt_pattern(&arm.value.pattern.value)?;
+
+                        if let Some(guard) = &arm.value.guard {
+                            me.f.write_str(" if ")?;
+                            me.fmt_expr(&guard.value)?;
+                        }
+
+                        me.f.write_str(" => ")?;
+                        me.fmt_expr(&arm.value.body.value)
+                    })
+                })
+            }
             Expr::Loop(loop_expr) => {
                 self.fmt_label(loop_expr.label.as_ref().map(|label| label.value.0.as_str()))?;
                 self.f.write_str("loop ")?;
@@ -508,7 +526,7 @@ impl<'a, 'b> Formatter<'a, 'b> {
 
                 let block_like = matches!(
                     expr,
-                    Expr::IfElse(_) | Expr::Loop(_) | Expr::While(_) | Expr::ForIn(_) | Expr::Block(_)
+                    Expr::IfElse(_) | Expr::Match(_) | Expr::Loop(_) | Expr::While(_) | Expr::ForIn(_) | Expr::Block(_)
                 );
 
                 if ended && !block_like { self.f.write_str(";") } else { Ok(()) }

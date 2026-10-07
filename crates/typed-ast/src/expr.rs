@@ -300,6 +300,64 @@ impl IsPattern<FirstPass> {
         }
     }
 
+    fn is_irrefutable(&self, context: &TypedASTContextRef<'_>) -> bool {
+        match self {
+            Self::Wildcard | Self::Binding { .. } => true,
+            Self::Literal(_) | Self::TypeName { .. } => false,
+            Self::EnumVariant { adt, values, .. } => {
+                let adt = &context.type_solver.context.def_registry.adt_types[*adt];
+
+                (adt.kind != AdtKind::Enum || adt.variants.len() == 1) && Self::fields_are_irrefutable(values, context)
+            }
+        }
+    }
+
+    fn fields_are_irrefutable(values: &[(FieldRef, String, Option<Self>)], context: &TypedASTContextRef<'_>) -> bool {
+        values
+            .iter()
+            .all(|(.., nested)| nested.as_ref().is_none_or(|nested| nested.is_irrefutable(context)))
+    }
+
+    fn missing(arms: &[(Self, bool)], ty: TypeInfoRef, ast: &TypedAST<FirstPass>, context: &TypedASTContextRef<'_>) -> Vec<String> {
+        // Arms with guards may not match.
+        let arms = arms.iter().filter(|(_, guarded)| !guarded).map(|(pattern, _)| pattern).collect::<Vec<_>>();
+
+        if arms.iter().any(|pattern| pattern.is_irrefutable(context)) {
+            return Vec::new();
+        }
+
+        match &context.type_solver.type_infos[context.type_solver.get_info(ty)].value {
+            TypeInfo::Adt(adt) if context.type_solver.context.def_registry.adt_types[adt.id].kind == AdtKind::Enum => {
+                let adt_ref = adt.id;
+
+                context.type_solver.context.def_registry.adt_types[adt_ref]
+                    .variants
+                    .iter()
+                    .filter(|&(variant_ref, _)| {
+                        !arms.iter().any(|pattern| {
+                            matches!(pattern, Self::EnumVariant { adt, adt_variant, values, .. }
+                                if *adt == adt_ref && *adt_variant == variant_ref && Self::fields_are_irrefutable(values, context))
+                        })
+                    })
+                    // Variants of enums always have names: only a struct's one
+                    // variant doesn't.
+                    .map(|(_, variant)| variant.name.clone().unwrap_or_default())
+                    .collect()
+            }
+            TypeInfo::Primitive(PrimitiveType::Bool) => [true, false]
+                .into_iter()
+                .filter(|&value| {
+                    !arms
+                        .iter()
+                        .any(|pattern| matches!(pattern, Self::Literal(literal) if matches!(ast[*literal].value, Expr::Lit(LitExpr::Bool(literal)) if literal == value)))
+                })
+                .map(|value| value.to_string())
+                .collect(),
+            // The type isn't known yet, the error would be confusing.
+            TypeInfo::Unknown(_) | TypeInfo::Error => Vec::new(),
+            _ => vec![String::from("_")],
+        }
+    }
 }
 
 #[derive_where(Debug, Clone; D::Type, D::IndexResult)]
@@ -489,6 +547,18 @@ impl Expr<FirstPass> {
         ast.add_expr(Self::Func { func: func_ref, type_args }, ty, span)
     }
 
+    fn lower_match(
+        match_expr: mollie_parser::MatchExpr,
+        expected: Option<TypeInfoRef>,
+        ast: &mut TypedAST<FirstPass>,
+        context: &mut TypedASTContextRef<'_>,
+        span: Span,
+    ) -> ExprRef {
+        let target = Self::from_parsed(match_expr.target.value, ast, context, match_expr.target.span);
+
+        Self::lower_match_on(target, match_expr.arms.value, expected, ast, context, span)
+    }
+
     fn lower_panic(args: Vec<Positioned<mollie_parser::Expr>>, ast: &mut TypedAST<FirstPass>, context: &mut TypedASTContextRef<'_>, span: Span) -> ExprRef {
         let string = context.type_solver.add_info(TypeInfo::Primitive(PrimitiveType::String), Some(span));
         let found = args.len();
@@ -522,6 +592,136 @@ impl Expr<FirstPass> {
         let ty = context.type_solver.add_unknown(Some(TypeInfo::Primitive(PrimitiveType::Void)), Some(span));
 
         ast.add_expr(Self::Panic(message), ty, span)
+    }
+
+    fn lower_match_on(
+        target: ExprRef,
+        match_arms: Vec<Positioned<mollie_parser::MatchArm>>,
+        expected: Option<TypeInfoRef>,
+        ast: &mut TypedAST<FirstPass>,
+        context: &mut TypedASTContextRef<'_>,
+        span: Span,
+    ) -> ExprRef {
+        let target_ty = ast[target].ty;
+        // The target is evaluated once. The name can't clash with variables.
+        let name = format!("<match {}>", span.start);
+
+        context.type_solver.set_var_with_mutability(&name, target_ty, false);
+
+        let declaration = ast.add_stmt(Stmt::NewVar {
+            mutable: false,
+            name: name.clone(),
+            value: target,
+        });
+        let result = context.type_solver.add_unknown(None, Some(span));
+        let mut arms = Vec::with_capacity(match_arms.len());
+        let mut patterns = Vec::with_capacity(match_arms.len());
+
+        for arm in match_arms {
+            let arm = arm.value;
+            let pattern_span = arm.pattern.span;
+
+            // Bindings of the pattern are visible in the guard and the body.
+            context.type_solver.push_frame();
+
+            let scrutinee = ast.add_expr(Self::Var(name.clone()), target_ty, pattern_span);
+            let pattern = IsPattern::lower(arm.pattern.value, target_ty, ast, context, pattern_span);
+            let bool_ty = context.type_solver.add_info(TypeInfo::Primitive(PrimitiveType::Bool), None);
+            let mut condition = ast.add_expr(
+                Self::IsPattern {
+                    target: scrutinee,
+                    pattern: pattern.clone(),
+                },
+                bool_ty,
+                pattern_span,
+            );
+
+            patterns.push((pattern, arm.guard.is_some()));
+
+            if let Some(guard) = arm.guard {
+                let guard_span = guard.span;
+                let guard = Self::from_parsed(guard.value, ast, context, guard_span);
+                let bool_ty = context.type_solver.add_info(TypeInfo::Primitive(PrimitiveType::Bool), None);
+
+                if let Err(err) = context.type_solver.unify(UnifyArgs {
+                    expected: bool_ty,
+                    found: ast[guard].ty,
+                }) {
+                    let err = err.into_type_error(&mut context.type_solver);
+
+                    context.type_solver.error(err, ModuleSpan(ast.module, guard_span));
+                }
+
+                condition = ast.add_expr(
+                    Self::Binary {
+                        operator: guard_span.wrap(Operator::And),
+                        lhs: condition,
+                        rhs: guard,
+                    },
+                    bool_ty,
+                    guard_span,
+                );
+            }
+
+            let body_span = arm.body.span;
+            let body = match expected {
+                Some(expected) => Self::from_parsed_expecting(arm.body.value, expected, ast, context, body_span),
+                None => Self::from_parsed(arm.body.value, ast, context, body_span),
+            };
+
+            if let Err(err) = context.type_solver.unify(UnifyArgs {
+                expected: result,
+                found: ast[body].ty,
+            }) {
+                let err = err.into_type_error(&mut context.type_solver);
+
+                context.type_solver.error(err, ModuleSpan(ast.module, body_span));
+            }
+
+            context.type_solver.pop_frame();
+
+            let block = ast.add_block(
+                Block {
+                    stmts: Box::new([]),
+                    expr: Some(body),
+                },
+                ast[body].ty,
+                body_span,
+            );
+
+            arms.push((condition, block));
+        }
+
+        let missing = IsPattern::missing(&patterns, target_ty, ast, context);
+
+        if !missing.is_empty() {
+            context.type_solver.error(TypeError::NonExhaustive { missing }, ModuleSpan(ast.module, span));
+        }
+
+        let mut chain = ast.add_expr(Self::Unreachable, result, span);
+
+        for (condition, block) in arms.into_iter().rev() {
+            chain = ast.add_expr(
+                Self::IfElse {
+                    condition,
+                    block,
+                    otherwise: Some(chain),
+                },
+                result,
+                span,
+            );
+        }
+
+        let block = ast.add_block(
+            Block {
+                stmts: Box::new([declaration]),
+                expr: Some(chain),
+            },
+            result,
+            span,
+        );
+
+        ast.add_expr(Self::Block(block), result, span)
     }
 
     fn children(
@@ -2939,6 +3139,7 @@ impl FromParsed<mollie_parser::Expr, ExprRef> for Expr<FirstPass> {
                         span,
                     )
                 }
+                mollie_parser::Expr::Match(match_expr) => Self::lower_match(match_expr, expected, ast, context, span),
                 mollie_parser::Expr::Return(value) => {
                     let Some(returns) = context.returns else {
                         return Self::error_expr(TypeError::ReturnOutsideFunction, ast, context, span);

@@ -10,6 +10,7 @@ mod if_else;
 mod index;
 mod literal;
 mod loop_expr;
+mod match_expr;
 mod node;
 mod template;
 mod type_index;
@@ -33,6 +34,7 @@ pub use self::{
     index::{IndexExpr, IndexTarget},
     literal::{LiteralExpr, Number, SizeType},
     loop_expr::{BreakExpr, ContinueExpr, LoopExpr},
+    match_expr::{MatchArm, MatchExpr},
     node::{NameValue, NodeChild, NodeExpr},
     template::{TemplateExpr, TemplatePart},
     type_index::{TypePathExpr, TypePathSegment},
@@ -174,6 +176,7 @@ pub enum Expr {
     TypeIndex(TypePathExpr),
     Array(ArrayExpr),
     IfElse(IfElseExpr),
+    Match(MatchExpr),
     Loop(LoopExpr),
     Break(BreakExpr),
     Continue(ContinueExpr),
@@ -212,6 +215,7 @@ impl Expr {
                 .or_else(|_| TemplateExpr::parse(parser).map(|v| v.map(Self::Template)))
                 .or_else(|_| BlockExpr::parse(parser).map(|v| v.map(Self::Block)))
                 .or_else(|_| IfElseExpr::parse(parser).map(|v| v.map(Self::IfElse)))
+                .or_else(|_| MatchExpr::parse(parser).map(|v| v.map(Self::Match)))
                 .or_else(|_| Self::parse_return(parser))
                 .or_else(|_| LoopExpr::parse(parser).map(|v| v.map(Self::Loop)))
                 .or_else(|_| BreakExpr::parse(parser).map(|v| v.map(Self::Break)))
@@ -244,6 +248,7 @@ impl Expr {
                 .or_else(|_| TemplateExpr::parse(parser).map(|v| v.map(Self::Template)))
                 .or_else(|_| BlockExpr::parse(parser).map(|v| v.map(Self::Block)))
                 .or_else(|_| IfElseExpr::parse(parser).map(|v| v.map(Self::IfElse)))
+                .or_else(|_| MatchExpr::parse(parser).map(|v| v.map(Self::Match)))
                 .or_else(|_| Self::parse_return(parser))
                 .or_else(|_| LoopExpr::parse(parser).map(|v| v.map(Self::Loop)))
                 .or_else(|_| BreakExpr::parse(parser).map(|v| v.map(Self::Break)))
@@ -321,7 +326,7 @@ impl Parse for Expr {
 
 impl Expr {
     pub const fn is_block_like(&self) -> bool {
-        matches!(self, Self::IfElse(_) | Self::ForIn(_) | Self::While(_) | Self::Loop(_) | Self::Block(_))
+        matches!(self, Self::IfElse(_) | Self::Match(_) | Self::ForIn(_) | Self::While(_) | Self::Loop(_) | Self::Block(_))
     }
 
     pub fn parse_statement(parser: &mut Parser) -> ParseResult<Positioned<Self>> {

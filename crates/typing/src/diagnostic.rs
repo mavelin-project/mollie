@@ -89,6 +89,10 @@ impl Diagnostic {
             TypeError::TopLevelCode => String::from("only the root module can contain top-level code"),
             TypeError::GenericMethod => String::from("functions of trait impls can't have their own generic parameters"),
             TypeError::NotFormattable { ty } => format!("`{}` can't be interpolated into a string", tcx.display_of(*ty)),
+            TypeError::NonExhaustive { missing } => format!(
+                "`match` doesn't handle {}",
+                missing.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ")
+            ),
             TypeError::NotContainer { ty } => format!("`{}` can't have children", tcx.display_of(*ty)),
             TypeError::TooManyChildren { found } => format!("expected a single child, found {found}"),
             TypeError::PatternMismatch { ty } => format!("pattern can't match values of `{}`", tcx.display_of(*ty)),
@@ -165,6 +169,7 @@ impl Diagnostic {
             TypeError::TopLevelCode => String::from("move this into a function"),
             TypeError::GenericMethod => String::from("trait objects can't call them; add the generic parameter to the impl block instead"),
             TypeError::NotFormattable { .. } => String::from("only strings, numbers and booleans can be interpolated"),
+            TypeError::NonExhaustive { .. } => String::from("add the missing patterns, or `_ => ...` to handle the rest"),
             TypeError::NotContainer { .. } => String::from("implement `Container` for this type, or declare it as a `view` with `children`"),
             TypeError::TooManyChildren { .. } => String::from("this type accepts only one child"),
             TypeError::ConditionalChild => String::from("add an `else` giving a child too"),

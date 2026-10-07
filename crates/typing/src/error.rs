@@ -115,6 +115,9 @@ pub enum TypeError {
     NotFormattable {
         ty: TypeRef,
     },
+    NonExhaustive {
+        missing: Vec<String>,
+    },
     NotContainer {
         ty: TypeRef,
     },
@@ -250,6 +253,10 @@ impl TypeError {
             Self::TopLevelCode => String::from("only the root module can contain top-level code"),
             Self::GenericMethod => String::from("functions of trait impls can't have their own generic parameters"),
             Self::NotFormattable { ty } => format!("`{}` can't be interpolated into a string", tcx.display_of(*ty)),
+            Self::NonExhaustive { missing } => format!(
+                "`match` doesn't handle {}",
+                missing.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ")
+            ),
             Self::NotContainer { ty } => format!("`{}` can't have children", tcx.display_of(*ty)),
             Self::TooManyChildren { found } => format!("expected a single child, found {found}"),
             Self::ConditionalChild => String::from("the only child can't be given under a condition without `else`"),

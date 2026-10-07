@@ -1,6 +1,7 @@
 #![allow(clippy::missing_panics_doc, clippy::missing_errors_doc)]
 
 mod arrays;
+mod patterns;
 mod strings;
 
 use std::sync::{

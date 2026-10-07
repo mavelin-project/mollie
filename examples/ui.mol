@@ -263,10 +263,9 @@ struct Definition {
 
 impl Unit {
     func kind(self) -> u8 {
-        if self is Unit::Fixed { value } {
-            1
-        } else {
-            4
+        match self {
+            Unit::Fixed { value } => 1,
+            Unit::ParentWeight { value } => 4,
         }
     }
 }
