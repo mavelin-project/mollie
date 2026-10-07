@@ -89,6 +89,11 @@ pub struct Runtime {
     pub str_from_f32: FuncId,
     pub str_from_f64: FuncId,
     pub str_from_bool: FuncId,
+    pub str_format_int: FuncId,
+    pub str_format_uint: FuncId,
+    pub str_format_f32: FuncId,
+    pub str_format_f64: FuncId,
+    pub str_format_str: FuncId,
     pub out_of_fuel: FuncId,
     pub panic: FuncId,
     pub exit_push: FuncId,
@@ -384,6 +389,11 @@ impl<ML: ModuleLoader> Compiler<ML> {
                     str_from_f32: placeholder,
                     str_from_f64: placeholder,
                     str_from_bool: placeholder,
+                    str_format_int: placeholder,
+                    str_format_uint: placeholder,
+                    str_format_f32: placeholder,
+                    str_format_f64: placeholder,
+                    str_format_str: placeholder,
                     out_of_fuel: placeholder,
                     panic: placeholder,
                     exit_push: placeholder,
@@ -440,6 +450,11 @@ impl<ML: ModuleLoader> Compiler<ML> {
         compiler.inner.runtime.str_from_f32 = compiler.import_wrapped("molstr_from_f32", &[ir_types::F32], &[ptr_type])?;
         compiler.inner.runtime.str_from_f64 = compiler.import_wrapped("molstr_from_f64", &[ir_types::F64], &[ptr_type])?;
         compiler.inner.runtime.str_from_bool = compiler.import_wrapped("molstr_from_bool", &[ir_types::I8], &[ptr_type])?;
+        compiler.inner.runtime.str_format_int = compiler.import_wrapped("molstr_format_int", &[ir_types::I64, ir_types::I64], &[ptr_type])?;
+        compiler.inner.runtime.str_format_uint = compiler.import_wrapped("molstr_format_uint", &[ir_types::I64, ir_types::I64], &[ptr_type])?;
+        compiler.inner.runtime.str_format_f32 = compiler.import_wrapped("molstr_format_f32", &[ir_types::F32, ir_types::I64], &[ptr_type])?;
+        compiler.inner.runtime.str_format_f64 = compiler.import_wrapped("molstr_format_f64", &[ir_types::F64, ir_types::I64], &[ptr_type])?;
+        compiler.inner.runtime.str_format_str = compiler.import_wrapped("molstr_format_str", &[ptr_type, ir_types::I64], &[ptr_type])?;
 
         // Allocations may collect garbage, so they go through wrappers
         // recording the caller's frame.

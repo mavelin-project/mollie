@@ -258,6 +258,7 @@ impl<'a, 'b> Formatter<'a, 'b> {
 
         match expr {
             Expr::Literal(literal_expr) => self.fmt_literal(literal_expr),
+            Expr::Template(template) => self.fmt_template(template),
             Expr::FunctionCall(call) => {
                 self.fmt_operand(&call.function.value)?;
                 self.f.write_str("(")?;
@@ -393,6 +394,7 @@ impl<'a, 'b> Formatter<'a, 'b> {
         if matches!(
             expr,
             Expr::Literal(_)
+                | Expr::Template(_)
                 | Expr::FunctionCall(_)
                 | Expr::Index(_)
                 | Expr::TypeIndex(_)
@@ -414,6 +416,28 @@ impl<'a, 'b> Formatter<'a, 'b> {
             Some(label) => write!(self.f, "'{label}: "),
             None => Ok(()),
         }
+    }
+
+    fn fmt_template(&mut self, template: &mollie_parser::TemplateExpr) -> fmt::Result {
+        self.f.write_str("\"")?;
+
+        for part in &template.0 {
+            match part {
+                mollie_parser::TemplatePart::Text(text) => self.fmt_string_text(text)?,
+                mollie_parser::TemplatePart::Expr(value, spec) => {
+                    self.f.write_str("${")?;
+                    self.fmt_expr(&value.value)?;
+
+                    if let Some(spec) = spec {
+                        write!(self.f, ":{spec}")?;
+                    }
+
+                    self.f.write_str("}")?;
+                }
+            }
+        }
+
+        self.f.write_str("\"")
     }
 
     pub fn fmt_pattern(&mut self, pattern: &mollie_parser::IsPattern) -> fmt::Result {

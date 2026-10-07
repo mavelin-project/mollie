@@ -3,7 +3,7 @@ use std::{iter::once, mem};
 use derive_where::derive_where;
 use mollie_const::ConstantValue;
 use mollie_index::{Idx, IndexBoxedSlice};
-use mollie_shared::{LangItem, Operator, Positioned, Span, UnaryOperator};
+use mollie_shared::{FormatKind, FormatSpec, LangItem, Operator, Positioned, Span, UnaryOperator};
 use mollie_typing::{
     Accessor, AdtKind, AdtRef, AdtTypeInfo, AdtVariantRef, Arg, ArgType, ArrayKindInfo, ArrayTypeInfo, ConstRef, FieldRef, FuncRef, FuncTypeInfo, ImplRef, IntType, LookupType,
     ModuleId, ModuleItem, ModuleSpan, PrimitiveType, SpecialAdtKind, TraitFuncRef, TraitRef, TraitTypeInfo, TyCtxt, Type, TypeError, TypeErrorRef,
@@ -385,6 +385,10 @@ pub enum Expr<D: Descriptor = SolvedPass> {
         type_args: Box<[D::Type]>,
     },
     TypeCast(ExprRef, PrimitiveType),
+    Format {
+        value: ExprRef,
+        spec: FormatSpec,
+    },
     Return(Option<ExprRef>),
     Const(ConstRef),
     Panic(ExprRef),
@@ -1540,6 +1544,88 @@ impl Expr<FirstPass> {
         })
     }
 
+    fn template(template: mollie_parser::TemplateExpr, ast: &mut TypedAST<FirstPass>, context: &mut TypedASTContextRef<'_>, span: Span) -> ExprRef {
+        let mut result = None;
+
+        for part in template.0 {
+            let part = match part {
+                mollie_parser::TemplatePart::Text(text) => {
+                    let ty = context.type_solver.add_info(TypeInfo::Primitive(PrimitiveType::String), Some(span));
+
+                    ast.add_expr(Self::Lit(LitExpr::String(text)), ty, span)
+                }
+                mollie_parser::TemplatePart::Expr(expr, spec) => {
+                    let expr_span = expr.span;
+                    let expr = Self::from_parsed(expr.value, ast, context, expr_span);
+
+                    Self::into_string(expr, spec, ast, context, expr_span)
+                }
+            };
+
+            result = Some(match result {
+                Some(lhs) => {
+                    let ty = context.type_solver.add_info(TypeInfo::Primitive(PrimitiveType::String), Some(span));
+
+                    ast.add_expr(
+                        Self::Binary {
+                            operator: span.wrap(Operator::Add),
+                            lhs,
+                            rhs: part,
+                        },
+                        ty,
+                        span,
+                    )
+                }
+                None => part,
+            });
+        }
+
+        result.unwrap_or_else(|| {
+            let ty = context.type_solver.add_info(TypeInfo::Primitive(PrimitiveType::String), Some(span));
+
+            ast.add_expr(Self::Lit(LitExpr::String(String::new())), ty, span)
+        })
+    }
+
+    fn into_string(expr: ExprRef, spec: Option<FormatSpec>, ast: &mut TypedAST<FirstPass>, context: &mut TypedASTContextRef<'_>, span: Span) -> ExprRef {
+        let ty = context.type_solver.solve(ast[expr].ty);
+
+        if let Some(spec) = spec {
+            let primitive = match context.type_solver.context.types[ty] {
+                Type::Error => return expr,
+                Type::Primitive(primitive) => Some(primitive),
+                _ => None,
+            };
+            let valid = primitive.is_some_and(|primitive| {
+                let integer = primitive.is_num();
+                let number = integer || primitive.is_float();
+                let formattable = number || matches!(primitive, PrimitiveType::String | PrimitiveType::Bool);
+
+                // Precision is for floats, other kinds for integers, and zeros
+                // pad numbers.
+                formattable && (spec.precision.is_none() || primitive.is_float()) && (spec.kind == FormatKind::Display || integer) && (!spec.zero || number)
+            });
+
+            if !valid {
+                return Self::error_expr(TypeError::InvalidFormat { ty, spec: spec.to_string() }, ast, context, span);
+            }
+
+            let string = context.type_solver.add_info(TypeInfo::Primitive(PrimitiveType::String), Some(span));
+
+            return ast.add_expr(Self::Format { value: expr, spec }, string, span);
+        }
+
+        match context.type_solver.context.types[ty].clone() {
+            Type::Primitive(PrimitiveType::String) | Type::Error => expr,
+            Type::Primitive(primitive) if primitive.is_num() || primitive.is_float() || primitive == PrimitiveType::Bool => {
+                let string = context.type_solver.add_info(TypeInfo::Primitive(PrimitiveType::String), Some(span));
+
+                ast.add_expr(Self::TypeCast(expr, PrimitiveType::String), string, span)
+            }
+            _ => Self::error_expr(TypeError::NotFormattable { ty }, ast, context, span),
+        }
+    }
+
     fn postfix_call(
         number: Positioned<mollie_parser::Number>,
         postfix: Positioned<String>,
@@ -1720,6 +1806,7 @@ impl FromParsed<mollie_parser::Expr, ExprRef> for Expr<FirstPass> {
                         span,
                     )
                 }
+                mollie_parser::Expr::Template(template) => Self::template(template, ast, context, span),
                 mollie_parser::Expr::FunctionCall(func_call_expr)
                     if matches!(&func_call_expr.function.value, mollie_parser::Expr::Ident(name) if name.0 == "panic")
                         && context.type_solver.get_var("panic").is_none()
@@ -3291,6 +3378,7 @@ impl IntoConstVal for ExprRef {
             | Expr::ArrayIndex { .. }
             | Expr::Func { .. }
             | Expr::TypeCast(..)
+            | Expr::Format { .. }
             | Expr::TraitFunc { .. }
             | Expr::BoundFunc { .. }
             | Expr::Return(_)

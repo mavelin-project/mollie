@@ -6,6 +6,7 @@ use cranelift::{
     prelude::{InstBuilder, IntCC},
 };
 use mollie_ir::MollieType;
+use mollie_shared::FormatSpec;
 use mollie_typed_ast::{ExprRef, TypedAST};
 use mollie_typing::{PrimitiveType, Type};
 
@@ -33,6 +34,35 @@ impl<M: Module> FunctionCompiler<'_, M> {
         };
 
         Ok(self.call(func, &[arg])[0])
+    }
+
+    pub fn compile_format(&mut self, ast: &TypedAST, value: ExprRef, spec: FormatSpec) -> CompileResult<MolValue> {
+        let compiled = value.compile(ast, self)?.value()?;
+        let Type::Primitive(primitive) = self.types()[self.resolve(ast[value].ty)] else {
+            return Err(CompileError::unsupported(format!("formatting `{}`", self.display(ast[value].ty))));
+        };
+
+        let runtime = self.compiler.runtime;
+        let compiled = if primitive == PrimitiveType::Bool {
+            self.number_to_string(compiled, primitive)?
+        } else {
+            compiled
+        };
+        let value_ir = self.fn_builder.func.dfg.value_type(compiled);
+        let spec = self.fn_builder.ins().iconst(ir::types::I64, spec.pack().cast_signed());
+
+        let (func, arg) = match primitive {
+            PrimitiveType::Int(_) if value_ir == ir::types::I64 => (runtime.str_format_int, compiled),
+            PrimitiveType::Int(_) => (runtime.str_format_int, self.fn_builder.ins().sextend(ir::types::I64, compiled)),
+            PrimitiveType::UInt(_) if value_ir == ir::types::I64 => (runtime.str_format_uint, compiled),
+            PrimitiveType::UInt(_) => (runtime.str_format_uint, self.fn_builder.ins().uextend(ir::types::I64, compiled)),
+            PrimitiveType::F32 => (runtime.str_format_f32, compiled),
+            PrimitiveType::F64 => (runtime.str_format_f64, compiled),
+            PrimitiveType::String | PrimitiveType::Bool => (runtime.str_format_str, compiled),
+            _ => return Err(CompileError::unsupported(format!("formatting `{primitive}`"))),
+        };
+
+        Ok(MolValue::Value(self.call(func, &[arg, spec])[0]))
     }
 
     pub fn compile_cast(&mut self, ast: &TypedAST, expr: ExprRef, to: PrimitiveType) -> CompileResult<MolValue> {

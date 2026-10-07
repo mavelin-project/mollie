@@ -511,10 +511,16 @@ let mut a = test::A { value: 1.0 };
 
 a.value = 1.0;
 
+let name = "Ann";
+let count = 3;
 
+let greeting = "Hello, " + name + "!";
+let summary = "${name:>5} has ${count} items, that's ${count > 1}";
 
 let res: Result<i64, i32> = Result::Ok { value: 50 };
 
+println_str(greeting);
+println_str(summary);
 println_bool(res is Ok);
 
 Grid {

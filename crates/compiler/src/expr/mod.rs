@@ -113,6 +113,7 @@ fn compile_expr_at<M: Module>(this: ExprRef, ast: &TypedAST, compiler: &mut Func
                     compiler.func_value(func_id, ast[this].ty)
                 }
                 &Expr::TypeCast(expr, ty) => compiler.compile_cast(ast, expr, ty),
+                &Expr::Format { value, spec } => compiler.compile_format(ast, value, spec),
                 Expr::Unreachable => compiler.unreachable(ast[this].ty),
                 &Expr::Const(constant) => {
                     let value = compiler.type_context.tcx.def_registry.constants[constant]

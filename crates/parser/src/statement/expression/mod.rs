@@ -11,6 +11,7 @@ mod index;
 mod literal;
 mod loop_expr;
 mod node;
+mod template;
 mod type_index;
 mod unary_expr;
 mod while_expr;
@@ -33,6 +34,7 @@ pub use self::{
     literal::{LiteralExpr, Number, SizeType},
     loop_expr::{BreakExpr, ContinueExpr, LoopExpr},
     node::{NameValue, NodeChild, NodeExpr},
+    template::{TemplateExpr, TemplatePart},
     type_index::{TypePathExpr, TypePathSegment},
     unary_expr::UnaryExpr,
     while_expr::WhileExpr,
@@ -163,6 +165,7 @@ fn go_parse_pratt_expr(parser: &mut Parser, precedence: Precedence, mut left: Po
 #[derive(Debug, Clone, PartialEq, PartialOrd, Hash)]
 pub enum Expr {
     Literal(LiteralExpr),
+    Template(TemplateExpr),
     FunctionCall(FuncCallExpr),
     Node(NodeExpr),
     Index(IndexExpr),
@@ -206,6 +209,7 @@ impl Expr {
         } else if is_limited_expr {
             LiteralExpr::parse(parser)
                 .map(|v| v.map(Self::Literal))
+                .or_else(|_| TemplateExpr::parse(parser).map(|v| v.map(Self::Template)))
                 .or_else(|_| BlockExpr::parse(parser).map(|v| v.map(Self::Block)))
                 .or_else(|_| IfElseExpr::parse(parser).map(|v| v.map(Self::IfElse)))
                 .or_else(|_| Self::parse_return(parser))
@@ -237,6 +241,7 @@ impl Expr {
         } else {
             LiteralExpr::parse(parser)
                 .map(|v| v.map(Self::Literal))
+                .or_else(|_| TemplateExpr::parse(parser).map(|v| v.map(Self::Template)))
                 .or_else(|_| BlockExpr::parse(parser).map(|v| v.map(Self::Block)))
                 .or_else(|_| IfElseExpr::parse(parser).map(|v| v.map(Self::IfElse)))
                 .or_else(|_| Self::parse_return(parser))

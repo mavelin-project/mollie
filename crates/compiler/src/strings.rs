@@ -3,6 +3,7 @@ use std::{mem, ptr, slice, str};
 use cranelift::codegen::ir;
 use mollie_index::Idx;
 use mollie_ir::MollieType;
+use mollie_shared::{FormatKind, FormatSpec};
 use mollie_typing::AdtVariantRef;
 
 use crate::{
@@ -131,6 +132,55 @@ pub(crate) unsafe extern "C" fn from_f32(value: f32) -> *mut Array {
 
 pub(crate) unsafe extern "C" fn from_f64(value: f64) -> *mut Array {
     unsafe { from_str(&value.to_string()) }
+}
+
+pub(crate) unsafe extern "C" fn format_int(value: i64, spec: u64) -> *mut Array {
+    let spec = FormatSpec::unpack(spec);
+    let digits = format_digits(value.unsigned_abs(), spec.kind);
+    let text = if value < 0 { format!("-{digits}") } else { digits };
+
+    unsafe { from_str(&spec.pad(&text, true)) }
+}
+
+pub(crate) unsafe extern "C" fn format_uint(value: u64, spec: u64) -> *mut Array {
+    let spec = FormatSpec::unpack(spec);
+
+    unsafe { from_str(&spec.pad(&format_digits(value, spec.kind), true)) }
+}
+
+fn format_digits(value: u64, kind: FormatKind) -> String {
+    match kind {
+        FormatKind::Display => value.to_string(),
+        FormatKind::Hex => format!("{value:x}"),
+        FormatKind::UpperHex => format!("{value:X}"),
+        FormatKind::Binary => format!("{value:b}"),
+    }
+}
+
+pub(crate) unsafe extern "C" fn format_f32(value: f32, spec: u64) -> *mut Array {
+    let spec = FormatSpec::unpack(spec);
+    let text = spec
+        .precision
+        .map_or_else(|| value.to_string(), |precision| format!("{value:.*}", usize::from(precision)));
+
+    unsafe { from_str(&spec.pad(&text, true)) }
+}
+
+pub(crate) unsafe extern "C" fn format_f64(value: f64, spec: u64) -> *mut Array {
+    let spec = FormatSpec::unpack(spec);
+    let text = spec
+        .precision
+        .map_or_else(|| value.to_string(), |precision| format!("{value:.*}", usize::from(precision)));
+
+    unsafe { from_str(&spec.pad(&text, true)) }
+}
+
+pub(crate) unsafe extern "C" fn format_str(string: *const Array, spec: u64) -> *mut Array {
+    let spec = FormatSpec::unpack(spec);
+    // Copied before allocating, which may collect the string.
+    let text = spec.pad(unsafe { as_str(string) }, false);
+
+    unsafe { from_str(&text) }
 }
 
 pub(crate) unsafe extern "C" fn from_bool(value: i8) -> *mut Array {

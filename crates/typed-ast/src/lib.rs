@@ -1530,6 +1530,11 @@ impl TypedAST<FirstPass> {
 
                     Expr::TypeCast(expr, ty)
                 }
+                Expr::Format { value, spec } => {
+                    let value = self.solve_expr(ast, value, context);
+
+                    Expr::Format { value, spec }
+                }
                 Expr::IsPattern { target, pattern } => {
                     fn solve_pattern(
                         first_pass: &TypedAST<FirstPass>,

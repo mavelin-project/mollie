@@ -1,6 +1,7 @@
 #![allow(clippy::missing_panics_doc, clippy::missing_errors_doc)]
 
 mod arrays;
+mod strings;
 
 use std::sync::{
     Mutex, MutexGuard, PoisonError,
