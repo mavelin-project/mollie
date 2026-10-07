@@ -417,6 +417,23 @@ mod tests {
     }
 
     #[test]
+    fn range_precedence() {
+        let Expr::Range(range) = parse_expr("a + 1..b * 2") else {
+            panic!("expected a range");
+        };
+
+        assert!(!range.inclusive);
+        assert!(matches!(range.start.value, Expr::Binary(_)));
+        assert!(matches!(range.end.value, Expr::Binary(_)));
+
+        let Expr::Range(range) = parse_expr("0..=n") else {
+            panic!("expected a range");
+        };
+
+        assert!(range.inclusive);
+    }
+
+    #[test]
     fn labeled_loops() {
         let Expr::Loop(loop_expr) = parse_expr("'outer: loop { break 'outer 1; }") else {
             panic!("expected a loop");

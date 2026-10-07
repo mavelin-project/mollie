@@ -24,7 +24,7 @@ use mollie_typing::PrimitiveType;
 pub use self::{
     array::ArrayExpr,
     as_expr::{IsExpr, IsPattern, NameValuePattern, TypePattern},
-    binary::BinaryExpr,
+    binary::{BinaryExpr, RangeExpr},
     block::{BlockExpr, parse_statements_until},
     call::{CallArg, FuncCallExpr},
     closure_expr::ClosureExpr,
@@ -50,6 +50,7 @@ pub enum Precedence {
     POr,
     PAnd,
     Cmp,
+    PRange,
     PBitOr,
     PBitXor,
     PBitAnd,
@@ -95,6 +96,7 @@ impl Precedence {
             Token::PercentEq => (Self::PAssign, Some(Operator::RemAssign)),
             Token::ParenOpen => (Self::PCall, None),
             Token::BracketOpen | Token::Dot => (Self::PIndex, None),
+            Token::DotDot | Token::DotDotEq => (Self::PRange, None),
             Token::Is => (Self::PCheck, None),
             Token::As => (Self::PCast, None),
             _ => (Self::PLowest, None),
@@ -156,6 +158,7 @@ fn go_parse_pratt_expr(parser: &mut Parser, precedence: Precedence, mut left: Po
             }
             Precedence::PCall if precedence < Precedence::PCall => FuncCallExpr::parse(parser, left)?.map(Expr::FunctionCall),
             Precedence::PIndex if precedence < Precedence::PIndex => IndexExpr::parse(parser, left)?.map(Expr::Index),
+            Precedence::PRange if precedence < Precedence::PRange => RangeExpr::parse(parser, left, is_limited_expr)?.map(Expr::Range),
             ref peek_precedence if precedence < *peek_precedence => BinaryExpr::parse(parser, left, is_limited_expr)?.map(Expr::Binary),
             _ => return Ok(left),
         };
@@ -172,6 +175,7 @@ pub enum Expr {
     Node(NodeExpr),
     Index(IndexExpr),
     Binary(BinaryExpr),
+    Range(RangeExpr),
     Unary(UnaryExpr),
     TypeIndex(TypePathExpr),
     Array(ArrayExpr),

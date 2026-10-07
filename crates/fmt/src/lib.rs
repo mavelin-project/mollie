@@ -291,6 +291,11 @@ impl<'a, 'b> Formatter<'a, 'b> {
                 write!(self.f, " {} ", binary.operator.value)?;
                 self.fmt_operand(&binary.rhs.value)
             }
+            Expr::Range(range) => {
+                self.fmt_operand(&range.start.value)?;
+                self.f.write_str(if range.inclusive { "..=" } else { ".." })?;
+                self.fmt_operand(&range.end.value)
+            }
             Expr::Unary(unary) => {
                 unary.operator.value.fmt(self.f)?;
                 self.fmt_operand(&unary.expr.value)

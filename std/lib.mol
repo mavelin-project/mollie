@@ -4,5 +4,6 @@ pub module option;
 pub module result;
 pub module iter;
 pub module container;
+pub module range;
 pub module math;
 pub module prelude;

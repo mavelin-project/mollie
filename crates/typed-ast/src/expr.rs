@@ -1675,6 +1675,81 @@ impl Expr<FirstPass> {
         ))
     }
 
+    fn range_bounds(
+        start: Positioned<mollie_parser::Expr>,
+        end: Positioned<mollie_parser::Expr>,
+        ast: &mut TypedAST<FirstPass>,
+        context: &mut TypedASTContextRef<'_>,
+    ) -> (ExprRef, ExprRef) {
+        let start = Self::from_parsed(start.value, ast, context, start.span);
+        let element = ast[start].ty;
+        let end = Self::from_parsed_expecting(end.value, element, ast, context, end.span);
+
+        if let Err(err) = context.type_solver.unify(UnifyArgs {
+            expected: element,
+            found: ast[end].ty,
+        }) {
+            let err = err.into_type_error(&mut context.type_solver);
+
+            context.type_solver.error(err, ModuleSpan(ast.module, ast[end].span));
+        }
+
+        (start, end)
+    }
+
+    fn construct_range(
+        start: ExprRef,
+        end: ExprRef,
+        inclusive: bool,
+        ast: &mut TypedAST<FirstPass>,
+        context: &mut TypedASTContextRef<'_>,
+        span: Span,
+    ) -> ExprRef {
+        let Some(adt) = context.type_solver.context.get_adt_item(LangItem::Range) else {
+            let error = context
+                .type_solver
+                .error(TypeError::MissingLangItem { name: "Range" }, ModuleSpan(ast.module, span));
+            let ty = context.type_solver.add_info(TypeInfo::Error, None);
+
+            return ast.add_expr(Self::Error(error), ty, span);
+        };
+
+        let element = ast[start].ty;
+        let bool_ty = context.type_solver.add_info(TypeInfo::Primitive(PrimitiveType::Bool), Some(span));
+        let inclusive = ast.add_expr(Self::Lit(LitExpr::Bool(inclusive)), bool_ty, span);
+        let type_args: Box<[_]> = Box::new([element]);
+        let fields = context
+            .type_solver
+            .instantiate_adt(adt, AdtVariantRef::ZERO, &type_args)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|(field, field_ty)| {
+                let value = match context.type_solver.context.def_registry.adt_types[adt].variants[AdtVariantRef::ZERO].fields[field]
+                    .name
+                    .as_str()
+                {
+                    "start" => start,
+                    "end" => end,
+                    "inclusive" => inclusive,
+                    _ => ExprRef::INVALID,
+                };
+
+                (field, field_ty, value)
+            })
+            .collect::<Box<[_]>>();
+        let ty = context.type_solver.add_info(TypeInfo::Adt(AdtTypeInfo { id: adt, type_args }), Some(span));
+
+        ast.add_expr(
+            Self::Construct {
+                adt,
+                variant: AdtVariantRef::ZERO,
+                fields,
+            },
+            ty,
+            span,
+        )
+    }
+
     fn lower_binary(
         lhs: ExprRef,
         operator: Positioned<Operator>,
@@ -2701,6 +2776,11 @@ impl FromParsed<mollie_parser::Expr, ExprRef> for Expr<FirstPass> {
 
                     Self::lower_binary(lhs, binary_expr.operator, *binary_expr.rhs, ast, context, span)
                 }
+                mollie_parser::Expr::Range(range) => {
+                    let (start, end) = Self::range_bounds(*range.start, *range.end, ast, context);
+
+                    Self::construct_range(start, end, range.inclusive, ast, context, span)
+                }
                 mollie_parser::Expr::TypeIndex(type_path_expr) => {
                     let result = TypePathResult::from_parsed(type_path_expr, ast, context, span);
 
@@ -3089,7 +3169,92 @@ impl FromParsed<mollie_parser::Expr, ExprRef> for Expr<FirstPass> {
                     let iterator = format!("<for {}>", span.start);
                     let item = format!("<for value {}>", span.start);
                     let target_name = format!("<for target {}>", span.start);
-                    let target = Self::from_parsed(target.value, ast, context, target_span);
+                    let target = if let mollie_parser::Expr::Range(range) = target.value {
+                        let inclusive = range.inclusive;
+                        let (start, end) = Self::range_bounds(*range.start, *range.end, ast, context);
+                        let solver = &context.type_solver;
+                        let integer = matches!(
+                            solver.type_infos[solver.get_info(ast[start].ty)].value,
+                            TypeInfo::Integer | TypeInfo::Primitive(PrimitiveType::Int(_) | PrimitiveType::UInt(_))
+                        );
+
+                        // Ranges of integers (not `..=`, which may end at the
+                        // largest value) count with a variable, without an
+                        // iterator:
+                        //
+                        // {
+                        //     let mut <for index N> = start;
+                        //     let <for target N> = end;
+                        //     while <for index N> < <for target N> {
+                        //         let mut name = <for index N>;
+                        //         <for index N> += 1;
+                        //         body
+                        //     }
+                        // }
+                        if integer && !inclusive {
+                            use mollie_parser::{BinaryExpr, LiteralExpr, Number};
+
+                            let index = format!("<for index {}>", span.start);
+                            let ident = |name: &str, at: Span| at.wrap(mollie_parser::Expr::Ident(Ident::new(name)));
+
+                            context.type_solver.set_var_with_mutability(&index, ast[start].ty, true);
+                            context.type_solver.set_var_with_mutability(&target_name, ast[end].ty, false);
+
+                            let index_stmt = ast.add_stmt(Stmt::NewVar {
+                                mutable: true,
+                                name: index.clone(),
+                                value: start,
+                            });
+                            let end_stmt = ast.add_stmt(Stmt::NewVar {
+                                mutable: false,
+                                name: target_name.clone(),
+                                value: end,
+                            });
+
+                            block.value.stmts.splice(0..0, [
+                                name.span.wrap(ParsedStmt::VariableDecl(VariableDecl {
+                                    external: false,
+                                    mutable: Some(name.span.wrap(())),
+                                    name: name.clone(),
+                                    ty: None,
+                                    value: Some(ident(&index, name.span)),
+                                })),
+                                name.span.wrap(ParsedStmt::Expression(mollie_parser::Expr::Binary(BinaryExpr {
+                                    lhs: Box::new(ident(&index, name.span)),
+                                    rhs: Box::new(name.span.wrap(mollie_parser::Expr::Literal(LiteralExpr::Number(name.span.wrap(Number::I64(1)), None)))),
+                                    operator: name.span.wrap(Operator::AddAssign),
+                                }))),
+                            ]);
+
+                            let condition = target_span.wrap(mollie_parser::Expr::Binary(BinaryExpr {
+                                lhs: Box::new(ident(&index, target_span)),
+                                rhs: Box::new(ident(&target_name, target_span)),
+                                operator: target_span.wrap(Operator::LessThan),
+                            }));
+                            let desugared = mollie_parser::Expr::Block(BlockExpr {
+                                stmts: vec![span.wrap(ParsedStmt::Expression(mollie_parser::Expr::While(WhileExpr {
+                                    label,
+                                    condition: Box::new(condition),
+                                    block,
+                                })))],
+                                final_stmt: None,
+                            });
+                            let lowered = Self::from_parsed(desugared, ast, context, span);
+
+                            // The bounds are evaluated first, in the block.
+                            if let Self::Block(block) = ast[lowered].value {
+                                let stmts = [index_stmt, end_stmt].into_iter().chain(ast.blocks[block].value.stmts.iter().copied()).collect();
+
+                                ast.blocks[block].value.stmts = stmts;
+                            }
+
+                            return lowered;
+                        }
+
+                        Self::construct_range(start, end, inclusive, ast, context, target_span)
+                    } else {
+                        Self::from_parsed(target.value, ast, context, target_span)
+                    };
                     let target_ty = ast[target].ty;
 
                     // Arrays of every kind (views can't be kept in an

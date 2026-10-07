@@ -61,6 +61,7 @@ impl Parse for Attribute {
                     ("lang_item", "Container") => value.span.wrap(AttributeValue::LangItem(LangItem::Container)),
                     ("lang_item", "Container::children") => value.span.wrap(AttributeValue::LangItem(LangItem::ContainerChildren)),
                     ("lang_item", "Container::set_children") => value.span.wrap(AttributeValue::LangItem(LangItem::ContainerSetChildren)),
+                    ("lang_item", "Range") => value.span.wrap(AttributeValue::LangItem(LangItem::Range)),
                     _ => value.span.wrap(AttributeValue::Literal(value.value)),
                 },
                 _ => value.span.wrap(AttributeValue::Literal(value.value)),

@@ -31,6 +31,7 @@ pub enum LangItem {
     Container,
     ContainerChildren,
     ContainerSetChildren,
+    Range,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
