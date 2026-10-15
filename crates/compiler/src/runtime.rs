@@ -1,6 +1,6 @@
 use mollie_ir::Symbol;
 
-use crate::{allocator, sandbox, strings};
+use crate::{allocator, math, sandbox, strings};
 
 #[derive(Debug, Clone, Copy)]
 pub enum Value {
@@ -21,7 +21,7 @@ pub struct Builtin {
     pub allocates: bool,
 }
 
-pub fn builtins() -> [Builtin; 18] {
+pub fn builtins() -> [Builtin; 32] {
     use Value::{F32, F64, I8, I32, I64, Ptr};
 
     let builtin = |name: &'static str, symbol: &'static str, address: *const u8, params: &'static [Value], returns: Option<Value>, allocates: bool| Builtin {
@@ -34,6 +34,20 @@ pub fn builtins() -> [Builtin; 18] {
     };
 
     [
+        builtin("f32_sin", "molmath_sin", math::sin_f32 as *const u8, &[F32], Some(F32), false),
+        builtin("f32_cos", "molmath_cos", math::cos_f32 as *const u8, &[F32], Some(F32), false),
+        builtin("f32_tan", "molmath_tan", math::tan_f32 as *const u8, &[F32], Some(F32), false),
+        builtin("f32_atan2", "molmath_atan2", math::atan2_f32 as *const u8, &[F32, F32], Some(F32), false),
+        builtin("f32_exp", "molmath_exp", math::exp_f32 as *const u8, &[F32], Some(F32), false),
+        builtin("f32_ln", "molmath_ln", math::ln_f32 as *const u8, &[F32], Some(F32), false),
+        builtin("f32_pow", "molmath_pow", math::pow_f32 as *const u8, &[F32, F32], Some(F32), false),
+        builtin("f64_sin", "molmath_sin_f64", math::sin_f64 as *const u8, &[F64], Some(F64), false),
+        builtin("f64_cos", "molmath_cos_f64", math::cos_f64 as *const u8, &[F64], Some(F64), false),
+        builtin("f64_tan", "molmath_tan_f64", math::tan_f64 as *const u8, &[F64], Some(F64), false),
+        builtin("f64_atan2", "molmath_atan2_f64", math::atan2_f64 as *const u8, &[F64, F64], Some(F64), false),
+        builtin("f64_exp", "molmath_exp_f64", math::exp_f64 as *const u8, &[F64], Some(F64), false),
+        builtin("f64_ln", "molmath_ln_f64", math::ln_f64 as *const u8, &[F64], Some(F64), false),
+        builtin("f64_pow", "molmath_pow_f64", math::pow_f64 as *const u8, &[F64, F64], Some(F64), false),
         builtin(
             "string_contains",
             "molstr_contains",

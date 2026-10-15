@@ -2,6 +2,7 @@
 
 mod arrays;
 mod patterns;
+mod std_lib;
 mod strings;
 
 use std::sync::{

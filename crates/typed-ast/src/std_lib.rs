@@ -11,7 +11,10 @@ const SOURCES: &[(&str, &str)] = &[
     ("container", include_str!("../../../std/container.mol")),
     ("range", include_str!("../../../std/range.mol")),
     ("math", include_str!("../../../std/math.mol")),
+    ("hash", include_str!("../../../std/hash.mol")),
+    ("array", include_str!("../../../std/array.mol")),
     ("string", include_str!("../../../std/string.mol")),
+    ("collections", include_str!("../../../std/collections.mol")),
     ("prelude", include_str!("../../../std/prelude.mol")),
 ];
 

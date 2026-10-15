@@ -6,5 +6,8 @@ pub module iter;
 pub module container;
 pub module range;
 pub module math;
+pub module hash;
+pub module array;
 pub module string;
+pub module collections;
 pub module prelude;

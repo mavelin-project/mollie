@@ -112,6 +112,13 @@ pub fn register(context: &mut TypedASTContext) {
         ("ceil", "f32_ceil", &["self"], float_unary),
         ("trunc", "f32_trunc", &["self"], float_unary),
         ("abs", "f32_abs", &["self"], float_unary),
+        ("sin", "f32_sin", &["self"], float_unary),
+        ("cos", "f32_cos", &["self"], float_unary),
+        ("tan", "f32_tan", &["self"], float_unary),
+        ("atan2", "f32_atan2", &["self", "x"], float_binary),
+        ("exp", "f32_exp", &["self"], float_unary),
+        ("ln", "f32_ln", &["self"], float_unary),
+        ("pow", "f32_pow", &["self", "exponent"], float_binary),
     ]);
     register_impl(context, f64, &[], &[
         ("sqrt", "f64_sqrt", &["self"], double_unary),
@@ -119,5 +126,12 @@ pub fn register(context: &mut TypedASTContext) {
         ("ceil", "f64_ceil", &["self"], double_unary),
         ("trunc", "f64_trunc", &["self"], double_unary),
         ("abs", "f64_abs", &["self"], double_unary),
+        ("sin", "f64_sin", &["self"], double_unary),
+        ("cos", "f64_cos", &["self"], double_unary),
+        ("tan", "f64_tan", &["self"], double_unary),
+        ("atan2", "f64_atan2", &["self", "x"], double_binary),
+        ("exp", "f64_exp", &["self"], double_unary),
+        ("ln", "f64_ln", &["self"], double_unary),
+        ("pow", "f64_pow", &["self", "exponent"], double_binary),
     ]);
 }

@@ -7,6 +7,8 @@ mod expr;
 pub mod func;
 mod inline;
 mod items;
+pub mod math;
+mod nans;
 mod runtime;
 pub mod sandbox;
 pub mod strings;
@@ -173,6 +175,10 @@ impl<M: Module> CompilerInner<M> {
 
     pub fn define_function(&mut self, id: FuncId, ctx: &mut Context) -> CompileResult<()> {
         let started = Instant::now();
+        let module = &self.codegen.module;
+
+        nans::canonicalize(&mut ctx.func, |func| module.declarations().get_function_decl(func).linkage == Linkage::Import);
+
         let defined = self.codegen.module.define_function(id, ctx);
 
         self.timings.machine_code += started.elapsed();
