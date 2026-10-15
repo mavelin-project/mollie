@@ -199,6 +199,9 @@ pub enum TypeError {
     },
     ExternVariableOutsideStub,
     ExternVariableValue,
+    UsedBeforeAssigned {
+        name: String,
+    },
 }
 
 impl TypeError {
@@ -297,6 +300,7 @@ impl TypeError {
             Self::MissingValue { name } => format!("`{name}` needs a type or a value"),
             Self::ExternVariableOutsideStub => String::from("only stubs of the host's API can declare `extern` variables"),
             Self::ExternVariableValue => String::from("`extern` variables can't have a value"),
+            Self::UsedBeforeAssigned { name } => format!("`{name}` is used before it's assigned"),
         }
     }
 }

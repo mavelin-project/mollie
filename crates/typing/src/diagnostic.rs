@@ -203,6 +203,7 @@ impl Diagnostic {
             TypeError::MissingValue { name } => format!("give it a value, or a type to assign it later, like `let {name}: i32;`"),
             TypeError::ExternVariableOutsideStub => String::from("the host gives these to programs; declare a variable of the program with `let`"),
             TypeError::ExternVariableValue => String::from("the host gives its value, remove this"),
+            TypeError::UsedBeforeAssigned { .. } => String::from("it isn't assigned on every path to here"),
         };
 
         let secondary = match &*self.error {

@@ -451,6 +451,7 @@ pub enum Expr<D: Descriptor = SolvedPass> {
     Const(ConstRef),
     Panic(ExprRef),
     Unreachable,
+    Uninit,
     IsPattern {
         target: ExprRef,
         pattern: IsPattern<D>,
@@ -4015,6 +4016,7 @@ impl IntoConstVal for ExprRef {
             | Expr::Continue { .. }
             | Expr::Panic(_)
             | Expr::Unreachable
+            | Expr::Uninit
             // Already reported.
             | Expr::Error(_) => return Err(()),
             Expr::Construct { variant, fields, .. } => ConstantValue::Construct {

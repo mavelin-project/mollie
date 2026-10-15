@@ -109,6 +109,13 @@ impl FromParsed<mollie_parser::Stmt, Option<StmtRef>> for Stmt {
                     });
 
                     (value, ast[value].ty)
+                } else if let Some(annotation) = annotation {
+                    // Assigned later: `TypedAST::check_assignments` checks
+                    // it's assigned before it's used, and only once if it's
+                    // immutable.
+                    let value = external.map_or(Expr::Uninit, Expr::Error);
+
+                    (ast.add_expr(value, annotation, name_span), annotation)
                 } else {
                     let error = external.unwrap_or_else(|| {
                         let name = variable_decl.name.value.0.clone();
@@ -120,7 +127,11 @@ impl FromParsed<mollie_parser::Stmt, Option<StmtRef>> for Stmt {
                     (ast.add_expr(Expr::Error(error), ty, name_span), ty)
                 };
 
-                ast.declare_var(context, variable_decl.name.value.0.clone(), ty, mutable, name_span);
+                // An immutable variable declared without a value is assigned
+                // once, which is checked by `TypedAST::check_assignments`.
+                let deferred = matches!(ast[value].value, Expr::Uninit);
+
+                ast.declare_var(context, variable_decl.name.value.0.clone(), ty, mutable || deferred, name_span);
 
                 Some(ast.add_stmt(Self::NewVar {
                     mutable,

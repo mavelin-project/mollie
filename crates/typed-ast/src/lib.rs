@@ -1,5 +1,6 @@
 #![allow(missing_docs)]
 
+mod assignments;
 mod block;
 mod builtins;
 mod expr;
@@ -1610,6 +1611,7 @@ impl TypedAST<FirstPass> {
                 }
                 Expr::Error(error) => Expr::Error(error),
                 Expr::Unreachable => Expr::Unreachable,
+                Expr::Uninit => Expr::Uninit,
                 Expr::Return(value) => {
                     let value = value.map(|value| self.solve_expr(ast, value, context));
 
@@ -1724,6 +1726,7 @@ impl TypedAST<FirstPass> {
     }
 
     pub fn solve(mut self, root: BlockRef, context: &mut TypedASTContextRef<'_>, returns: TypeRef) -> (TypedAST, BlockRef) {
+        self.check_assignments(root, context);
 
         let mut ast = TypedAST {
             module: self.module,
