@@ -74,7 +74,7 @@ impl<M: Module> FunctionCompiler<'_, M> {
             closure.finalize();
         }
 
-        self.compiler.define_function(id, &mut ctx)?;
+        self.compiler.define_code(id, &mut ctx, false);
 
         let env = if captures.is_empty() {
             self.ptr_const(0)

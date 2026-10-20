@@ -319,6 +319,7 @@ impl<ML: ModuleLoader> FuncCompiler<'_, ML, JITModule> {
     }
 
     fn finish_entry(&mut self, id: FuncId) -> CompileResult<usize> {
+        self.compiler.define_pending_code()?;
         self.compiler.codegen.module.finalize_definitions()?;
         self.compiler.register_pending_code();
 
@@ -717,7 +718,7 @@ impl<ML: ModuleLoader> FuncCompiler<'_, ML, JITModule> {
             compiler.finalize();
         }
 
-        self.compiler.define_function(id, &mut self.ctx)?;
+        self.compiler.define_code(id, &mut self.ctx, true);
 
         Ok(())
     }
@@ -850,7 +851,7 @@ impl<ML: ModuleLoader> FuncCompiler<'_, ML, JITModule> {
             compiler.finalize();
         }
 
-        self.compiler.define_function(id, &mut self.ctx)?;
+        self.compiler.define_code(id, &mut self.ctx, true);
 
         Ok(())
     }

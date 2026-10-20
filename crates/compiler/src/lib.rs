@@ -6,6 +6,7 @@ pub mod error;
 mod expr;
 pub mod func;
 mod inline;
+mod inlining;
 mod items;
 pub mod math;
 mod nans;
@@ -133,6 +134,8 @@ pub struct CompilerInner<M: Module = JITModule> {
     pub program_types: IndexMap<String, TypeRef>,
     pub func_id_to_name: IndexMap<FuncId, String>,
     pub func_id_to_func: IndexMap<FuncId, Function>,
+    pub inline_bodies: HashMap<FuncId, Function>,
+    pub pending_bodies: IndexMap<FuncId, (Function, bool)>,
     pub fuel: bool,
     pub func_ref_to_func_id: IndexMap<(FuncRef, u64), FuncId>,
 }
@@ -205,6 +208,39 @@ impl<M: Module> CompilerInner<M> {
         }
 
         self.func_id_to_func.insert(id, mem::replace(&mut ctx.func, Function::new()));
+
+        Ok(())
+    }
+
+    pub fn define_code(&mut self, id: FuncId, ctx: &mut Context, inlinable: bool) {
+        self.pending_bodies.insert(id, (mem::replace(&mut ctx.func, Function::new()), inlinable));
+    }
+
+    pub fn define_pending_code(&mut self) -> CompileResult<()> {
+        let mut pending = mem::take(&mut self.pending_bodies);
+        let mut ctx = self.codegen.module.make_context();
+
+        for id in inlining::callees_first(&pending) {
+            let Some((func, inlinable)) = pending.swap_remove(&id) else {
+                continue;
+            };
+
+            ctx.clear();
+            ctx.func = func;
+
+            let globals = ctx.func.global_values.len();
+            let mut inliner = inlining::Inliner::new(&self.inline_bodies);
+
+            ctx.inline(&mut inliner)
+                .map_err(|error| CompileError::Codegen(pretty_error(&ctx.func, error)))?;
+            inliner.fix_symbols(&mut ctx.func, globals);
+
+            if inlinable && inlining::instructions(&ctx.func) <= inlining::MAX_BODY {
+                self.inline_bodies.insert(id, ctx.func.clone());
+            }
+
+            self.define_function(id, &mut ctx)?;
+        }
 
         Ok(())
     }
@@ -423,6 +459,8 @@ impl<ML: ModuleLoader> Compiler<ML> {
                 program_types: IndexMap::new(),
                 func_id_to_name: IndexMap::new(),
                 func_id_to_func: IndexMap::new(),
+                inline_bodies: HashMap::new(),
+                pending_bodies: IndexMap::new(),
                 fuel: true,
                 func_ref_to_func_id: IndexMap::new(),
             },
@@ -724,7 +762,7 @@ impl<ML: ModuleLoader> FuncCompiler<'_, ML, JITModule> {
             compiler.finalize();
         }
 
-        self.compiler.define_function(id, &mut self.ctx)?;
+        self.compiler.define_code(id, &mut self.ctx, false);
 
         let entry = self.entry_wrapper(id, func_ty)?;
 
@@ -732,6 +770,7 @@ impl<ML: ModuleLoader> FuncCompiler<'_, ML, JITModule> {
 
         let started = Instant::now();
 
+        self.compiler.define_pending_code()?;
         self.compiler.codegen.module.finalize_definitions()?;
         self.compiler.register_pending_code();
 
