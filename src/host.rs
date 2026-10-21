@@ -22,8 +22,8 @@ use crate::{
     },
     constants::ConstantValue,
     shared::Span,
-    typed_ast::{FunctionBody, ModuleLoader},
-    typing::{Accessor, ArrayKind, Func, ModuleId, ModuleItem, PrimitiveType, TraitFuncRef, TraitRef, TyCtxt, Type, TypeRef},
+    typed_ast::{FileModuleLoader, FunctionBody, ModuleLoader},
+    typing::{Accessor, ArrayKind, DefRegistry, Func, ModuleId, ModuleItem, PrimitiveType, TraitFuncRef, TraitRef, TyCtxt, Type, TypeRef},
 };
 
 /// # Safety
@@ -980,6 +980,10 @@ impl<'c, ML: ModuleLoader> Host<'c, ML> {
         ImplBuilder::new(self, target, Some((trait_ref, trait_args.to_vec())))
     }
 
+    /// The [stub](crate::stub) of what's registered so far, as Mollie source.
+    pub fn declarations(&self) -> String {
+        crate::stub::host_stub(self.compiler).to_string()
+    }
 }
 
 enum Kind {
@@ -1337,8 +1341,19 @@ impl<Args: ScriptArgs, R: ScriptValue> ScriptFn<'_, Args, R> {
 pub struct ScriptOptions<'a> {
     /// Capabilities it can use (see [`Host::capability`]).
     pub capabilities: &'a [&'a str],
+    /// Libraries it can use (see [`CompilerExt::load_library`]).
+    pub libraries: &'a [&'a str],
     /// The package it's part of. It sees the package's private items.
     pub package: Option<&'a str>,
+}
+
+/// How a library is loaded (see [`CompilerExt::load_library`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LibraryOptions<'a> {
+    /// The package it's part of. It sees the package's private items.
+    pub package: Option<&'a str>,
+    /// Libraries it uses, loaded before it.
+    pub dependencies: &'a [&'a str],
 }
 
 /// Compiling programs that take `Args` and return `R`, and calling them.
@@ -1368,9 +1383,22 @@ pub trait CompilerExt {
     /// `params`, with `options`.
     fn compile_script_in<Args: ScriptArgs + 'static, R: ScriptValue>(&mut self, name: &str, params: &[&str], source: &str, options: &ScriptOptions<'_>) -> CompileResult<()>;
 
+    /// Loads `source` as the library `name`, whose submodules are files in
+    /// `folder`. Only programs given it in [`ScriptOptions::libraries`] can use
+    /// it.
+    fn load_library(&mut self, name: &str, source: &str, folder: &Path, options: &LibraryOptions<'_>) -> CompileResult<()>;
+
     /// The program `name`, if it takes `Args` and returns `R`.
     fn script_fn<Args: ScriptArgs + 'static, R: ScriptValue>(&self, name: &str) -> CompileResult<ScriptFn<'_, Args, R>>;
 
+    /// Writes the stub of the host to `project/.mollie/host`, for tools like
+    /// the language server. Returns whether it changed.
+    fn write_host_stub(&self, project: &Path) -> io::Result<bool>;
+
+    /// Writes the stub of the host to `project/.mollie/host`, declaring the
+    /// parameters programs take, named `params`, as `extern let` variables.
+    /// Returns whether it changed.
+    fn write_host_stub_for<Args: ScriptArgs + 'static>(&mut self, project: &Path, params: &[&str]) -> io::Result<bool>;
 }
 
 fn compile_checked<ML: ModuleLoader, Args: ScriptArgs + 'static, R: ScriptValue>(
@@ -1395,7 +1423,53 @@ fn compile_checked<ML: ModuleLoader, Args: ScriptArgs + 'static, R: ScriptValue>
     Ok(())
 }
 
+fn grant_libraries<'n>(registry: &mut DefRegistry, names: &[&'n str]) -> CompileResult<Vec<&'n str>> {
+    let mut granted = Vec::new();
+
+    for &name in names {
+        if registry.grant_root(name) {
+            granted.push(name);
+        } else if !registry.extern_roots.contains_key(name) {
+            for &name in &granted {
+                registry.restrict_root(name);
+            }
+
+            return Err(CompileError::unsupported(format!("there's no library called `{name}`")));
+        }
+    }
+
+    Ok(granted)
+}
+
 impl<ML: ModuleLoader> CompilerExt for Compiler<ML> {
+    fn load_library(&mut self, name: &str, source: &str, folder: &Path, options: &LibraryOptions<'_>) -> CompileResult<()> {
+        let registry = &self.type_context.tcx.def_registry;
+
+        if registry.extern_roots.contains_key(name) || registry.restricted_roots.contains_key(name) {
+            return Err(CompileError::unsupported(format!("the library `{name}` is already loaded")));
+        }
+
+        if let Some(missing) = options
+            .dependencies
+            .iter()
+            .find(|&&dependency| !registry.extern_roots.contains_key(dependency) && !registry.restricted_roots.contains_key(dependency))
+        {
+            return Err(CompileError::unsupported(format!("`{name}` depends on `{missing}`, which isn't loaded")));
+        }
+
+        let loader = FileModuleLoader {
+            current_dir: folder.to_owned(),
+        };
+
+        self.type_context.load_library(name, source, loader, options.package, options.dependencies);
+
+        if self.type_context.diagnostics.is_empty() {
+            Ok(())
+        } else {
+            Err(CompileError::Type(mem::take(&mut self.type_context.diagnostics.errors).into_values().collect()))
+        }
+    }
+
     fn compile_script_in<Args: ScriptArgs + 'static, R: ScriptValue>(&mut self, name: &str, params: &[&str], source: &str, options: &ScriptOptions<'_>) -> CompileResult<()> {
         let capabilities = options.capabilities;
         let modules = capabilities
@@ -1407,6 +1481,10 @@ impl<ML: ModuleLoader> CompilerExt for Compiler<ML> {
                     .ok_or_else(|| CompileError::unsupported(format!("there's no capability called `{capability}`")))
             })
             .collect::<CompileResult<Vec<_>>>()?;
+
+        // Names are resolved while compiling: the capabilities and libraries
+        // are visible only then.
+        let libraries = grant_libraries(&mut self.type_context.tcx.def_registry, options.libraries)?;
 
         for &module in &modules {
             self.type_context.tcx.def_registry.grant(module);
@@ -1422,7 +1500,30 @@ impl<ML: ModuleLoader> CompilerExt for Compiler<ML> {
             self.type_context.tcx.def_registry.restrict(module);
         }
 
+        for library in libraries {
+            self.type_context.tcx.def_registry.restrict_root(library);
+        }
+
         result
+    }
+
+    fn write_host_stub(&self, project: &Path) -> io::Result<bool> {
+        crate::stub::host_stub(self).update(&project.join(".mollie").join("host"))
+    }
+
+    fn write_host_stub_for<Args: ScriptArgs + 'static>(&mut self, project: &Path, params: &[&str]) -> io::Result<bool> {
+        let types = Args::mollie_types(&self.host_types, &mut self.type_context.tcx);
+
+        if params.len() != types.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("programs take {} arguments, not {}", types.len(), params.len()),
+            ));
+        }
+
+        let variables = params.iter().copied().zip(types).collect::<Vec<_>>();
+
+        crate::stub::host_stub_with(self, &variables).update(&project.join(".mollie").join("host"))
     }
 
     fn script_fn<Args: ScriptArgs + 'static, R: ScriptValue>(&self, name: &str) -> CompileResult<ScriptFn<'_, Args, R>> {

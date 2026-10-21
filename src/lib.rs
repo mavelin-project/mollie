@@ -7,7 +7,8 @@
 //! This crate is how a Rust program, the host, uses Mollie. The host gives
 //! programs its own functions, types and traits, compiles programs and calls
 //! them through [`host`]. Values of programs it holds on to are handles like
-//! [`GcPtr`] and [`MolStr`].
+//! [`GcPtr`] and [`MolStr`]. Editors learn about the host's API from a
+//! [`stub`].
 
 use std::{fmt, iter::empty, ops::Deref};
 
@@ -24,6 +25,9 @@ pub use mollie_typing as typing;
 /// Giving programs the host's functions, types and traits, and compiling and
 /// calling programs.
 pub mod host;
+/// Mollie declarations of what the host registers, for tools like the language
+/// server.
+pub mod stub;
 
 use self::{
     compiler::{

@@ -43,6 +43,26 @@ pub fn check_with_modules(source: &str, modules: &[(&str, &str)]) -> (Vec<TypeEr
     )
 }
 
+pub fn check_with_library(library: &str, modules: &[(&str, &str)], source: &str, package: Option<&str>, granted: bool) -> (Vec<TypeError>, TyCtxt) {
+    let mut context = TypedASTContext::default();
+    let void = context.tcx.types.core_types.void;
+    let loader = MemoryLoader(modules.iter().map(|&(path, source)| (path.to_owned(), source.to_owned())).collect());
+
+    context.load_library("lib", library, loader, package, &[]);
+
+    if granted {
+        context.tcx.def_registry.grant_root("lib");
+    }
+
+    context.program_package = package.map(str::to_owned);
+    context.process(MemoryLoader(HashMap::new()), source, Vec::<(String, TypeRef)>::new(), void);
+
+    (
+        context.diagnostics.errors.into_values().map(|diagnostic| *diagnostic.error).collect(),
+        context.tcx,
+    )
+}
+
 pub fn check(source: &str) -> (Vec<TypeError>, TyCtxt) {
     check_with_modules(source, &[])
 }

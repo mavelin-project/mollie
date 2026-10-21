@@ -19,6 +19,7 @@ pub struct Project {
     pub dir: PathBuf,
     pub entries: Vec<PathBuf>,
     pub host: PathBuf,
+    pub libraries: Vec<(String, PathBuf)>,
 }
 
 impl Project {
@@ -63,6 +64,13 @@ impl Project {
             dir: dir.to_path_buf(),
             entries: values.get("entries").map_or_default(|entries| entries.iter().map(path).collect()),
             host: values.get("host").and_then(|host| host.first()).map_or_else(|| dir.join(".mollie/host"), path),
+            libraries: values.get("libraries").map_or_default(|libraries| {
+                libraries
+                    .iter()
+                    .filter_map(|library| library.split_once('='))
+                    .map(|(name, folder)| (name.trim().to_owned(), dir.join(folder.trim())))
+                    .collect()
+            }),
         }
     }
 }
@@ -70,6 +78,19 @@ impl Project {
 pub type StubModules = Vec<(String, String)>;
 pub type StubPaths = Vec<(String, PathBuf)>;
 pub type Stub = (String, StubModules, StubPaths);
+
+fn read_libraries(file: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(text) = fs::read_to_string(file) else {
+        return Vec::new();
+    };
+    let base = file.parent().unwrap_or_else(|| Path::new(""));
+
+    text.lines()
+        .filter_map(|line| line.split('#').next()?.split_once('='))
+        .map(|(name, folder)| (name.trim().to_owned(), base.join(folder.trim().trim_matches('"'))))
+        .filter(|(name, _)| !name.is_empty())
+        .collect()
+}
 
 fn read_stub(dir: &Path) -> Option<Stub> {
     fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
@@ -336,6 +357,40 @@ impl Analysis {
             context.load_host_stub(root, modules);
         }
 
+        // Libraries, after the host's API (which they use), all visible to
+        // the document. A document in a library's folder (an addon's program
+        // next to its library) is of the library's package.
+        let libraries = project
+            .map_or_default(|project| project.libraries.clone())
+            .into_iter()
+            .chain(stub_dir.as_deref().and_then(Path::parent).map_or_default(|dir| read_libraries(&dir.join("libraries"))))
+            .collect::<Vec<_>>();
+        // Names, roots and folders.
+        let mut loaded_libraries: Vec<(String, ModuleId, PathBuf)> = Vec::new();
+
+        for (name, folder) in &libraries {
+            let Ok(source) = fs::read_to_string(folder.join("lib.mol")) else {
+                continue;
+            };
+
+            if loaded_libraries.iter().any(|(other, ..)| other == name) {
+                continue;
+            }
+
+            // Every library loaded before may be a dependency.
+            let dependencies = loaded_libraries.iter().map(|(other, ..)| other.as_str()).collect::<Vec<_>>();
+            let loader = FileModuleLoader { current_dir: folder.clone() };
+            let root = context.load_library(name, &source, loader, Some(name.as_str()), &dependencies);
+
+            loaded_libraries.push((name.clone(), root, folder.clone()));
+        }
+
+        for (name, ..) in &loaded_libraries {
+            context.tcx.def_registry.grant_root(name);
+        }
+
+        context.program_package = loaded_libraries.iter().find(|(.., folder)| dir.starts_with(folder)).map(|(name, ..)| name.clone());
+
         // Top-level code of addons is called by the host, which decides what
         // it returns.
         let returns = context.tcx.types.get_or_add(Type::Primitive(PrimitiveType::Any));
@@ -376,6 +431,25 @@ impl Analysis {
                     files.insert(module, File {
                         uri,
                         index: LineIndex::new((*source).to_owned(), encoding),
+                    });
+                }
+            }
+        }
+
+        for (_, library, folder) in &loaded_libraries {
+            for (module, path) in module_paths(registry, *library) {
+                let file = if path.is_empty() {
+                    folder.join("lib.mol")
+                } else {
+                    folder.join(path.replace("::", "/")).with_extension("mol")
+                };
+
+                if let Ok(source) = fs::read_to_string(&file)
+                    && let Ok(uri) = Uri::from_file_path(&file)
+                {
+                    files.insert(module, File {
+                        uri,
+                        index: LineIndex::new(source, encoding),
                     });
                 }
             }
@@ -591,4 +665,37 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn library_analysis() {
+        let dir = temp_dir("libraries");
+        let shapes = dir.join("shapes");
+
+        fs::create_dir_all(dir.join(".mollie/host")).expect("the stub directory can be created");
+        fs::create_dir_all(&shapes).expect("the library's directory can be created");
+        fs::write(dir.join(".mollie/host/lib.mol"), "extern func reveal() -> i32;\n").expect("written");
+        fs::write(dir.join(".mollie/libraries"), format!("shapes = \"{}\"\n", shapes.display())).expect("written");
+        fs::write(shapes.join("lib.mol"), "pub func area() -> i32 { reveal() }\nfunc secret() -> i32 { 1 }\n").expect("written");
+
+        let check = |name: &str, text: &str| {
+            let path = dir.join(name);
+            let uri = Uri::from_file_path(&path).expect("the path is absolute");
+
+            fs::write(&path, text).expect("written");
+
+            Analysis::new(&uri, text.to_owned(), &Documents::default(), Encoding::Utf8, None)
+        };
+
+        let analysis = check("main.mol", "import { area } from shapes;\narea()");
+
+        assert!(analysis.context.diagnostics.is_empty(), "{:?}", analysis.context.diagnostics.errors);
+        let private = check("private.mol", "shapes::secret()");
+
+        assert_eq!(private.context.diagnostics.errors.len(), 1, "{:?}", private.context.diagnostics.errors);
+
+        let project = Project::parse(&dir, "libraries = [\"shapes=shapes\", \"ui = ../ui\"]\n");
+
+        assert_eq!(project.libraries, [(String::from("shapes"), dir.join("shapes")), (String::from("ui"), dir.join("../ui"))]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

@@ -85,6 +85,61 @@ impl TypedASTContext {
     }
 }
 
+impl TypedASTContext {
+    pub fn load_library<L: ModuleLoader>(&mut self, name: &str, source: &str, loader: L, package: Option<&str>, dependencies: &[&str]) -> ModuleId {
+        if self.use_std {
+            self.load_std();
+        }
+
+        let root = self.tcx.def_registry.register_extern_root(name);
+
+        if let Some(package) = package {
+            self.tcx.def_registry.packages.insert(root, package.to_owned());
+        }
+
+        // Its dependencies are visible while it's checked (and so is the
+        // library itself, by its name), then hidden again.
+        let granted = dependencies
+            .iter()
+            .filter(|&&dependency| self.tcx.def_registry.grant_root(dependency))
+            .copied()
+            .collect::<Vec<_>>();
+
+        let mut map = ModuleMap::new(loader);
+        let parsed = ParsedModule::parse(source).unwrap_or_else(|error| {
+            self.diagnostics
+                .report(Diagnostic::new(TypeError::Parse { message: error.0 }).with_primary_span(root, error.1));
+
+            ParsedModule {
+                stmts: Vec::new(),
+                final_stmt: None,
+                stub: false,
+            }
+        });
+
+        // Registered without a root of the map: top-level code is an error.
+        map.register(&mut self.tcx.def_registry, &mut self.diagnostics, parsed, root);
+        map.process_all_imports(&mut self.tcx.def_registry, &mut self.diagnostics);
+
+        let mut context = self.take_ref();
+
+        map.process_all_declarations(&mut context);
+        map.process_all_signatures(&mut context);
+        map.register_constants(&mut context);
+        map.process_all_defaults(&mut context);
+        map.process_all_constants(&mut context);
+        map.process_all_bodies(&mut context);
+
+        for dependency in granted {
+            self.tcx.def_registry.restrict_root(dependency);
+        }
+
+        self.tcx.def_registry.restrict_root(name);
+
+        root
+    }
+}
+
 struct StubLoader {
     modules: Vec<(String, String)>,
 }

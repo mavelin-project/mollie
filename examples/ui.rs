@@ -257,6 +257,7 @@ pub enum Command {
         name: Option<String>,
     },
     Dump,
+    Stub,
 }
 
 type Main = (Opaque<DrawContext>,);
@@ -323,6 +324,7 @@ fn main() {
 
     let command = match args.nth(1).as_deref() {
         Some("dump") => Command::Dump,
+        Some("stub") => Command::Stub,
         Some("run") | None => Command::Run { name: args.next() },
         Some(command) => panic!("unknown command: {command}"),
     };
@@ -337,6 +339,18 @@ fn main() {
     .unwrap_or_else(|error| panic!("can't create the compiler: {error}"));
 
     register(&mut compiler);
+
+    // Before compiling: the stub helps fixing the script when it doesn't
+    // compile.
+    if matches!(command, Command::Stub) {
+        match compiler.write_host_stub(&examples_dir) {
+            Ok(true) => println!("wrote {}", examples_dir.join(".mollie/host").display()),
+            Ok(false) => println!("{} is up to date", examples_dir.join(".mollie/host").display()),
+            Err(error) => eprintln!("can't write the stub: {error}"),
+        }
+
+        return;
+    }
 
     match compiler.compile_script::<Main, ScriptObject<DrawableTrait>>("<main>", &["context"], source) {
         Ok(()) => (),
@@ -496,6 +510,7 @@ fn main() {
                     .unwrap_or_else(|error| panic!("can't save the image: {error}"));
             }
         }
+        Command::Stub => (),
         Command::Dump => {
             println!(">> Dumping functions");
 
