@@ -30,6 +30,7 @@ enum Job {
 enum Callee {
     Direct(FuncId),
     Method,
+    Closure(ir::Signature),
 }
 
 impl<ML: ModuleLoader> FuncCompiler<'_, ML, JITModule> {
@@ -318,6 +319,28 @@ impl<ML: ModuleLoader> FuncCompiler<'_, ML, JITModule> {
         self.finish_entry(id)
     }
 
+    pub fn callback_entry(&mut self, func_ty: TypeRef) -> CompileResult<usize> {
+        let Type::Func(params, returns) = self.type_context.tcx.types[func_ty].clone() else {
+            return Err(CompileError::unsupported("callback without a function type"));
+        };
+
+        self.compile_value_types(func_ty, &[])?;
+
+        // The convention of calls of function values in compiled code.
+        let signature = types::signature(
+            &self.type_context.tcx,
+            &self.compiler.adt_types,
+            func_ty,
+            &[],
+            self.compiler.isa(),
+            self.compiler.codegen.module.make_signature(),
+            true,
+        )?;
+        let id = self.c_wrapper(Callee::Closure(signature), &params, returns)?;
+
+        self.finish_entry(id)
+    }
+
     fn finish_entry(&mut self, id: FuncId) -> CompileResult<usize> {
         self.compiler.define_pending_code()?;
         self.compiler.codegen.module.finalize_definitions()?;
@@ -360,6 +383,7 @@ impl<ML: ModuleLoader> FuncCompiler<'_, ML, JITModule> {
 
                 (None, Some(method_signature), false)
             }
+            Callee::Closure(closure_signature) => (None, Some(closure_signature), true),
         };
 
         if target.is_none() {

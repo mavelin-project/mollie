@@ -541,6 +541,23 @@ macro_rules! host_value_type {
     };
 }
 
+/// A function value of a program, kept by the host to call later.
+pub struct ScriptCallback<Args, R> {
+    code: usize,
+    env: *mut u8,
+    entry: Option<usize>,
+    state: NonNull<VmState>,
+    heap: *const Heap,
+    alive: Weak<()>,
+    releaser: Releaser,
+    _marker: PhantomData<fn(Args) -> R>,
+}
+
+// SAFETY: the callback only uses its heap given proof that its program is
+// used by the current thread (a run of it, or its compiler), and unroots its
+// environment through a `Releaser` (see `ProgramAccess`).
+unsafe impl<Args, R> Send for ScriptCallback<Args, R> {}
+
 /// Proof that the current thread has access to a program's heap, because the
 /// program is running or its compiler is borrowed. Values of a program can only
 /// be used with it.
@@ -575,8 +592,181 @@ fn no_access() -> Trap {
     host_trap("the program of this value isn't used by this thread: pass its compiler")
 }
 
+/// A function value as compiled code passes it, as its code and its environment
+/// of captured variables.
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct RawFunction {
+    code: usize,
+    env: *mut u8,
+}
+
 fn host_trap(message: &str) -> Trap {
     Trap::new(TrapKind::Host, Some(message.to_owned()))
+}
+
+impl<Args: ScriptArgs, R: ScriptValue> ScriptCallback<Args, R> {
+    /// Calls it from a host function its program called, under the limits of
+    /// that run.
+    pub fn call(&self, args: Args) -> Result<R, Trap> {
+        if self.alive.upgrade().is_none() {
+            return Err(host_trap("the program of the callback was unloaded"));
+        }
+
+        if sandbox::current_state() != Some(self.state) {
+            return Err(host_trap("the program of the callback isn't running: use `call_with_limits`"));
+        }
+
+        // SAFETY: the heap is alive (checked above).
+        if !args.belong_to(unsafe { &*self.heap }) {
+            foreign_value();
+
+            return Err(host_trap("a value of another program was given to this program"));
+        }
+
+        // SAFETY: the code was compiled for these types, checked by the type of
+        // the parameter the callback came from.
+        let value = unsafe { self.invoke(args) }?;
+        // SAFETY: the state is alive with the heap.
+        let trap = unsafe { self.state.as_ref() }.trap;
+
+        TrapKind::from_code(trap).map_or_else(|| Ok(unsafe { value.read() }), |kind| Err(Trap::new(kind, None)))
+    }
+
+    unsafe fn invoke(&self, args: Args) -> Result<Returned<R>, Trap> {
+        if let Some(entry) = self.entry {
+            // SAFETY: the entry was made for the type of the function.
+            return Ok(Returned::Ret(unsafe { args.invoke_method::<R>(entry, self.code, self.env) }));
+        }
+
+        if Args::by_pointer() || R::BY_POINTER {
+            return Err(host_trap("callbacks with values of value types need a program compiled with `compile_script`"));
+        }
+
+        // Without values of value types, compiled code passes values like C.
+        Ok(Returned::Arg(unsafe { args.invoke_with_env::<R>(self.code, self.env) }))
+    }
+
+    /// Calls it with `limits`. It needs access to its program.
+    pub fn call_with_limits(&self, access: &impl ProgramAccess, args: Args, limits: Limits) -> Result<R, Trap> {
+        if self.alive.upgrade().is_none() {
+            return Err(host_trap("the program of the callback was unloaded"));
+        }
+
+        if !access.grants(self.heap) {
+            return Err(no_access());
+        }
+
+        // SAFETY: the heap is alive (checked above).
+        if !args.belong_to(unsafe { &*self.heap }) {
+            return Err(host_trap("a value of another program was given to this program"));
+        }
+
+        // SAFETY: the state belongs to the program of the code, which is alive.
+        // The result is read while the program runs, if it didn't stop.
+        let value = unsafe {
+            sandbox::run(self.state, limits, || {
+                let value = self.invoke(args)?;
+                let stopped = self.state.as_ref().trap != 0;
+
+                Ok::<_, Trap>((!stopped).then(|| value.read()))
+            })
+        }??;
+
+        value.ok_or_else(|| host_trap("the program stopped"))
+    }
+}
+
+enum Returned<R: HostValue> {
+    Arg(R::Arg),
+    Ret(mem::MaybeUninit<R::Ret>),
+}
+
+impl<R: HostValue> Returned<R> {
+    unsafe fn read(self) -> R {
+        match self {
+            Self::Arg(arg) => unsafe { R::from_arg(arg) },
+            Self::Ret(ret) => unsafe { R::from_ret(ret.assume_init()) },
+        }
+    }
+}
+
+impl<Args, R> Drop for ScriptCallback<Args, R> {
+    fn drop(&mut self) {
+        // From any thread: unrooted before the next collection.
+        self.releaser.unroot(self.env.cast());
+    }
+}
+
+unsafe impl<Args: ScriptArgs + 'static, R: ScriptValue> HostValue for ScriptCallback<Args, R> {
+    type Arg = RawFunction;
+    type Ret = RawFunction;
+
+    const LAYOUT: (usize, usize) = (2 * mem::size_of::<usize>(), mem::align_of::<usize>());
+
+    fn mollie_type(types: &HostTypes, tcx: &mut TyCtxt) -> TypeRef {
+        let args = Args::mollie_types(types, tcx).into_boxed_slice();
+        let returns = R::mollie_type(types, tcx);
+        let ty = tcx.types.get_or_add(Type::Func(args, returns));
+
+        // Called through a C function, made before programs are compiled.
+        types.callbacks.borrow_mut().push((TypeId::of::<fn(Args) -> R>(), ty));
+
+        ty
+    }
+
+    unsafe fn from_arg(arg: Self::Arg) -> Self {
+        // Callbacks come from the program calling the host.
+        let state = sandbox::current_state().expect("callbacks are given to the host by a running program");
+        // SAFETY: the state of a running program is valid, and has a heap.
+        let heap = unsafe { state.as_ref() }.heap;
+        let heap_ref = unsafe { &*heap };
+
+        // Captured variables stay alive while the host holds the callback.
+        if !arg.env.is_null() {
+            heap_ref.root(arg.env.cast());
+        }
+
+        Self {
+            code: arg.code,
+            env: arg.env,
+            entry: heap_ref.callback_entry(TypeId::of::<fn(Args) -> R>()),
+            state,
+            heap,
+            alive: heap_ref.alive_token(),
+            releaser: heap_ref.releaser(),
+            _marker: PhantomData,
+        }
+    }
+
+    unsafe fn from_ret(ret: Self::Ret) -> Self {
+        // Returned by a program to the host, while its run is current.
+        unsafe { Self::from_arg(ret) }
+    }
+
+    fn into_ret(self) -> Self::Ret {
+        if self.alive.upgrade().is_none() || sandbox::current_state() != Some(self.state) {
+            foreign_value();
+
+            // Not used: the program stops right after the host function.
+            return RawFunction { code: 0, env: ptr::null_mut() };
+        }
+
+        let raw = RawFunction {
+            code: self.code,
+            env: self.env,
+        };
+
+        // The value is the program's now (its root is released at the next
+        // collection, when the program holds it).
+        drop(self);
+
+        raw
+    }
+
+    fn references(arg: &Self::Arg, references: &mut Vec<*mut u8>) {
+        references.push(arg.env);
+    }
 }
 
 /// The arguments the host gives when it calls a program or a callback.
@@ -1401,6 +1591,20 @@ pub trait CompilerExt {
     fn write_host_stub_for<Args: ScriptArgs + 'static>(&mut self, project: &Path, params: &[&str]) -> io::Result<bool>;
 }
 
+fn prepare_callbacks<ML: ModuleLoader>(compiler: &mut Compiler<ML>) -> CompileResult<()> {
+    let pending = mem::take(&mut *compiler.host_types.callbacks.borrow_mut());
+
+    for (key, ty) in pending {
+        if compiler.inner.heap().callback_entry(key).is_none() {
+            let entry = compiler.start_compiling().callback_entry(ty)?;
+
+            compiler.inner.heap().set_callback_entry(key, entry);
+        }
+    }
+
+    Ok(())
+}
+
 fn compile_checked<ML: ModuleLoader, Args: ScriptArgs + 'static, R: ScriptValue>(
     compiler: &mut Compiler<ML>,
     name: &str,
@@ -1417,6 +1621,7 @@ fn compile_checked<ML: ModuleLoader, Args: ScriptArgs + 'static, R: ScriptValue>
 
     let params = params.iter().map(|&name| name.to_owned()).zip(types).collect::<Vec<_>>();
 
+    prepare_callbacks(compiler)?;
     compiler.start_compiling().compile(name, params, Some(returns), source)?;
     compiler.program_signatures.insert(name.to_owned(), TypeId::of::<fn(Args) -> R>());
 
@@ -1679,6 +1884,7 @@ pub struct ScriptObject<M> {
     _marker: PhantomData<fn() -> M>,
 }
 
+// SAFETY: like `ScriptCallback`.
 unsafe impl<M> Send for ScriptObject<M> {}
 
 impl<M: 'static> ScriptObject<M> {
@@ -1794,6 +2000,7 @@ unsafe impl<M: 'static> HostValue for ScriptObject<M> {
             };
         }
 
+        // The value is the program's now (see `ScriptCallback::into_ret`).
         let raw = self.raw;
 
         drop(self);
@@ -1813,5 +2020,347 @@ impl<M: 'static> ScriptValue for ScriptObject<M> {
 
     fn belongs_to(&self, heap: &Heap) -> bool {
         self.raw.data.is_null() || heap.contains(self.raw.data.cast())
+    }
+}
+
+/// An array of a program, kept by the host. Reading and writing it needs access
+/// to its program.
+pub struct GcArray<T> {
+    array: *mut Array,
+    heap: *const Heap,
+    alive: Weak<()>,
+    releaser: Releaser,
+    _marker: PhantomData<fn() -> T>,
+}
+
+// SAFETY: like `ScriptCallback`.
+unsafe impl<T> Send for GcArray<T> {}
+
+impl<T: HostValue> GcArray<T> {
+    fn array(&self, access: &impl ProgramAccess) -> Option<&Array> {
+        // SAFETY: the array is rooted while its heap is alive, and the heap is
+        // used by this thread.
+        (self.alive.upgrade().is_some() && access.grants(self.heap)).then(|| unsafe { &*self.array })
+    }
+
+    /// How many elements it has, or 0 without access.
+    pub fn len(&self, access: &impl ProgramAccess) -> usize {
+        self.array(access).map_or(0, |array| array.length)
+    }
+
+    /// Whether it has no elements. It's also `true` without access.
+    pub fn is_empty(&self, access: &impl ProgramAccess) -> bool {
+        self.len(access) == 0
+    }
+
+    /// The element at `index`, if it's in bounds and there's access.
+    pub fn get(&self, access: &impl ProgramAccess, index: usize) -> Option<T> {
+        let array = self.array(access)?;
+
+        // SAFETY: elements are values of `T` in memory, in bounds.
+        (index < array.length).then(|| unsafe { T::from_ret(array.ptr.cast::<T::Ret>().add(index).read_unaligned()) })
+    }
+
+    /// Replaces the element at `index`. Returns `false` if it's out of bounds
+    /// or there's no access.
+    pub fn set(&mut self, access: &impl ProgramAccess, index: usize, value: T) -> bool {
+        let Some(array) = self.array(access) else {
+            return false;
+        };
+
+        if index >= array.length {
+            return false;
+        }
+
+        // SAFETY: in bounds, and elements are values of `T` in memory.
+        unsafe { array.ptr.cast::<T::Ret>().add(index).write_unaligned(value.into_ret()) };
+
+        true
+    }
+
+    /// Adds `value` at the end. Returns `false` without access, or when out of
+    /// memory.
+    pub fn push(&mut self, access: &impl ProgramAccess, value: T) -> bool {
+        let Some(length) = self.array(access).map(|array| array.length) else {
+            return false;
+        };
+
+        // SAFETY: the heap is alive, and used by this thread (checked above).
+        let heap = unsafe { &*self.heap };
+        let ret = value.into_ret();
+        // SAFETY: `Ret` is the memory representation of the element, and
+        // `Arg` is `Ret` for every value whose references matter.
+        let references = {
+            let mut references = Vec::new();
+
+            if mem::size_of::<T::Ret>() == mem::size_of::<T::Arg>() {
+                let arg = unsafe { mem::transmute_copy::<T::Ret, T::Arg>(&ret) };
+
+                T::references(&arg, &mut references);
+            }
+
+            references
+        };
+
+        // The new element isn't stored yet: it's kept alive by hand.
+        for &reference in &references {
+            heap.root(reference.cast());
+        }
+
+        // SAFETY: the array belongs to the heap.
+        let grown = unsafe { heap.realloc_array(self.array, length + 1) };
+
+        for &reference in &references {
+            heap.unroot(reference.cast());
+        }
+
+        if grown {
+            // SAFETY: the array has room for it now.
+            unsafe { (*self.array).ptr.cast::<T::Ret>().add(length).write_unaligned(ret) };
+        }
+
+        grown
+    }
+
+    /// Its elements, or none without access.
+    pub fn to_vec(&self, access: &impl ProgramAccess) -> Vec<T> {
+        (0..self.len(access)).filter_map(|index| self.get(access, index)).collect()
+    }
+}
+
+impl<T> Drop for GcArray<T> {
+    fn drop(&mut self) {
+        // From any thread: unrooted before the next collection.
+        self.releaser.unroot(self.array.cast());
+    }
+}
+
+/// A view of a program's array, `T[..]`, given to a host function as a copy of
+/// its elements. Variadic parameters are passed as one too.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Slice<T>(Vec<T>);
+
+impl<T> Slice<T> {
+    /// Its elements.
+    pub fn into_vec(self) -> Vec<T> {
+        self.0
+    }
+}
+
+impl<T> std::ops::Deref for Slice<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        &self.0
+    }
+}
+
+impl<T> IntoIterator for Slice<T> {
+    type Item = T;
+    type IntoIter = std::vec::IntoIter<T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+// Views are only given to the host: functions of the host can't return them
+// (see `Host::function_named`).
+unsafe impl<T: HostValue> HostValue for Slice<T> {
+    type Arg = *const Array;
+    type Ret = *const Array;
+
+    const LAYOUT: (usize, usize) = (mem::size_of::<usize>(), mem::align_of::<usize>());
+
+    fn mollie_type(types: &HostTypes, tcx: &mut TyCtxt) -> TypeRef {
+        let element = T::mollie_type(types, tcx);
+
+        tcx.types.get_or_add(Type::Array(element, ArrayKind::View { writable: false }))
+    }
+
+    unsafe fn from_arg(arg: Self::Arg) -> Self {
+        // SAFETY: a view is a valid array header while the call runs.
+        let array = unsafe { &*arg };
+
+        // SAFETY: elements are values of `T` in memory, in bounds.
+        Self(
+            (0..array.length)
+                .map(|index| unsafe { T::from_ret(array.ptr.cast::<T::Ret>().add(index).read_unaligned()) })
+                .collect(),
+        )
+    }
+
+    fn into_ret(self) -> Self::Ret {
+        unreachable!("functions of the host can't return views")
+    }
+
+    unsafe fn from_ret(ret: Self::Ret) -> Self {
+        unsafe { Self::from_arg(ret) }
+    }
+
+    // A growable array viewed is kept alive with its elements; elements of a
+    // fixed array on the stack are roots already (see
+    // `allocator::stack_array_push`), and its header isn't an object.
+    fn references(arg: &Self::Arg, references: &mut Vec<*mut u8>) {
+        references.push(arg.cast_mut().cast());
+    }
+}
+
+/// A `mut` view of a program's array, `mut T[..]`, given to a host function. It
+/// reads and changes the elements in place.
+#[derive(Debug)]
+pub struct SliceMut<T> {
+    array: *mut Array,
+    _elements: PhantomData<(T, *mut ())>,
+}
+
+impl<T: PlainValue> SliceMut<T> {
+    /// How many elements it has.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        // SAFETY: a view is a valid array header while the call runs.
+        unsafe { (*self.array).length }
+    }
+
+    /// Whether it has no elements.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The element at `index`, if it's in bounds.
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<T> {
+        // SAFETY: elements are values of `T` in memory, in bounds.
+        (index < self.len()).then(|| unsafe { T::from_ret((*self.array).ptr.cast::<T::Ret>().add(index).read_unaligned()) })
+    }
+
+    /// Replaces the element at `index`. Returns `false` if it's out of bounds.
+    pub fn set(&mut self, index: usize, value: T) -> bool {
+        let inside = index < self.len();
+
+        if inside {
+            // SAFETY: elements are values of `T` in memory, in bounds, and
+            // hold no references (no write barrier).
+            unsafe { (*self.array).ptr.cast::<T::Ret>().add(index).write_unaligned(value.into_ret()) };
+        }
+
+        inside
+    }
+
+    /// Copies `values` over the elements, starting from the first, as many as
+    /// fit. Returns how many were copied.
+    pub fn copy_from(&mut self, values: impl IntoIterator<Item = T>) -> usize {
+        let mut count = 0;
+
+        for value in values.into_iter().take(self.len()) {
+            self.set(count, value);
+            count += 1;
+        }
+
+        count
+    }
+
+    /// Its elements.
+    #[must_use]
+    pub fn to_vec(&self) -> Vec<T> {
+        (0..self.len()).filter_map(|index| self.get(index)).collect()
+    }
+}
+
+// Views are only given to the host: functions of the host can't return them
+// (see `Host::function_named`).
+unsafe impl<T: PlainValue> HostValue for SliceMut<T> {
+    type Arg = *mut Array;
+    type Ret = *mut Array;
+
+    const LAYOUT: (usize, usize) = (mem::size_of::<usize>(), mem::align_of::<usize>());
+
+    fn mollie_type(types: &HostTypes, tcx: &mut TyCtxt) -> TypeRef {
+        let element = T::mollie_type(types, tcx);
+
+        tcx.types.get_or_add(Type::Array(element, ArrayKind::View { writable: true }))
+    }
+
+    unsafe fn from_arg(arg: Self::Arg) -> Self {
+        Self {
+            array: arg,
+            _elements: PhantomData,
+        }
+    }
+
+    fn into_ret(self) -> Self::Ret {
+        unreachable!("functions of the host can't return views")
+    }
+
+    unsafe fn from_ret(ret: Self::Ret) -> Self {
+        unsafe { Self::from_arg(ret) }
+    }
+
+    // A growable array viewed is kept alive; a fixed array's header on the
+    // stack isn't an object.
+    fn references(arg: &Self::Arg, references: &mut Vec<*mut u8>) {
+        references.push(arg.cast());
+    }
+}
+
+unsafe impl<T: HostValue> HostValue for GcArray<T> {
+    type Arg = *mut Array;
+    type Ret = *mut Array;
+
+    const LAYOUT: (usize, usize) = (mem::size_of::<usize>(), mem::align_of::<usize>());
+
+    fn mollie_type(types: &HostTypes, tcx: &mut TyCtxt) -> TypeRef {
+        let element = T::mollie_type(types, tcx);
+
+        tcx.types.get_or_add(Type::Array(element, ArrayKind::Growable))
+    }
+
+    unsafe fn from_arg(arg: Self::Arg) -> Self {
+        let (_, heap, alive, releaser) = running_program();
+
+        unsafe { &*heap }.root(arg.cast());
+
+        Self {
+            array: arg,
+            heap,
+            alive,
+            releaser,
+            _marker: PhantomData,
+        }
+    }
+
+    unsafe fn from_ret(ret: Self::Ret) -> Self {
+        unsafe { Self::from_arg(ret) }
+    }
+
+    fn into_ret(self) -> Self::Ret {
+        let belongs = self.alive.upgrade().is_some() && sandbox::with_current_heap(|heap| ptr::eq(heap, self.heap)).unwrap_or(false);
+
+        if !belongs {
+            foreign_value();
+
+            return ptr::null_mut();
+        }
+
+        let array = self.array;
+
+        drop(self);
+
+        array
+    }
+
+    fn references(arg: &Self::Arg, references: &mut Vec<*mut u8>) {
+        references.push(arg.cast());
+    }
+}
+
+impl<T: HostValue> ScriptValue for GcArray<T> {
+    fn to_arg(&self) -> Self::Arg {
+        self.array
+    }
+
+    fn belongs_to(&self, heap: &Heap) -> bool {
+        heap.contains(self.array.cast())
     }
 }

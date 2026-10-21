@@ -307,6 +307,7 @@ struct HeapState {
     layouts: Vec<NonNull<TypeLayout>>,
     fields: Vec<NonNull<LayoutFields>>,
     type_layouts: HashMap<TypeId, &'static TypeLayout>,
+    callback_entries: HashMap<TypeId, usize>,
     trait_functions: HashMap<(TypeId, String), TraitFunction>,
 }
 
@@ -821,6 +822,7 @@ impl Heap {
                 layouts: Vec::new(),
                 fields: Vec::new(),
                 type_layouts: HashMap::new(),
+                callback_entries: HashMap::new(),
                 trait_functions: HashMap::new(),
             }),
             alive: Arc::new(()),
@@ -848,6 +850,14 @@ impl Heap {
 
     pub fn unroot(&self, value_ptr: *const ()) {
         self.state().unroot(value_ptr);
+    }
+
+    pub fn callback_entry(&self, key: TypeId) -> Option<usize> {
+        self.state().callback_entries.get(&key).copied()
+    }
+
+    pub fn set_callback_entry(&self, key: TypeId, entry: usize) {
+        self.state().callback_entries.insert(key, entry);
     }
 
     pub fn trait_function(&self, marker: TypeId, name: &str) -> Option<TraitFunction> {

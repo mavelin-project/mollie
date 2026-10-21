@@ -17,6 +17,7 @@ pub mod types;
 
 use std::{
     any::{Any, TypeId},
+    cell::RefCell,
     collections::HashMap,
     fmt, mem,
     ops::{Deref, DerefMut},
@@ -636,6 +637,7 @@ impl<ML: ModuleLoader, M: Module> Compiler<ML, M> {
 #[derive(Default)]
 pub struct HostTypes {
     types: HashMap<TypeId, TypeRef>,
+    pub callbacks: RefCell<Vec<(TypeId, TypeRef)>>,
 }
 
 impl Deref for HostTypes {
