@@ -2,6 +2,7 @@
 
 mod analysis;
 mod features;
+mod semantic;
 
 use std::{collections::HashMap, error::Error};
 
@@ -36,6 +37,18 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
     let capabilities = ServerCapabilities {
         position_encoding: Some(encoding.kind()),
         text_document_sync: Some(TextDocumentSync::Kind(TextDocumentSyncKind::Full)),
+        hover_provider: Some(HoverProvider::Bool(true)),
+        definition_provider: Some(DefinitionProvider::Bool(true)),
+        completion_provider: Some(CompletionOptions {
+            trigger_characters: Some(vec![String::from(".")]),
+            ..CompletionOptions::default()
+        }),
+        semantic_tokens_provider: Some(SemanticTokensProvider::SemanticTokensOptions(SemanticTokensOptions::new(
+            semantic::legend(),
+            None,
+            Some(true.into()),
+            WorkDoneProgressOptions::default(),
+        ))),
         ..ServerCapabilities::default()
     };
 
@@ -88,6 +101,42 @@ impl Server {
         let method = request.method.clone();
 
         match method.as_str() {
+            method if method == HoverRequest::METHOD.as_str() => self.respond::<HoverRequest>(request, |server, params| {
+                let position = params.text_document_position_params;
+                let uri = position.text_document.uri;
+                let analysis = server.analyses.get_mut(&uri)?;
+                let module = analysis.module_of(&uri)?;
+                let offset = analysis.files.get(&module)?.index.offset(position.position);
+
+                features::hover(analysis, module, offset)
+            }),
+            method if method == DefinitionRequest::METHOD.as_str() => self.respond::<DefinitionRequest>(request, |server, params| {
+                let position = params.text_document_position_params;
+                let uri = position.text_document.uri;
+                let analysis = server.analyses.get(&uri)?;
+                let module = analysis.module_of(&uri)?;
+                let offset = analysis.files.get(&module)?.index.offset(position.position);
+
+                features::definition(analysis, module, offset).map(|location| DefinitionResponse::Definition(Definition::Location(location)))
+            }),
+            method if method == CompletionRequest::METHOD.as_str() => self.respond::<CompletionRequest>(request, |server, params| {
+                let position = params.text_document_position_params;
+                let uri = position.text_document.uri;
+                let text = server.documents.get(&uri)?.to_owned();
+                let offset = analysis::LineIndex::new(text.clone(), server.encoding).offset(position.position);
+                let project = project_of(&uri);
+                let root = server.root_of(&uri, project.as_ref());
+                let items = features::completion(&root, &uri, &text, offset, &server.documents, server.encoding, project.as_ref());
+
+                Some(CompletionResponse::CompletionItemList(items))
+            }),
+            method if method == SemanticTokensRequest::METHOD.as_str() => self.respond::<SemanticTokensRequest>(request, |server, params| {
+                let uri = params.text_document.uri;
+                let analysis = server.analyses.get(&uri)?;
+                let module = analysis.module_of(&uri)?;
+
+                semantic::tokens(analysis, module)
+            }),
             _ => Response::new_err(id, ErrorCode::MethodNotFound as i32, format!("unsupported request `{method}`")),
         }
     }
