@@ -1,6 +1,33 @@
 #![allow(clippy::missing_panics_doc)]
 
+mod arguments;
+mod bounds;
+mod constants;
+mod containers;
+mod declarations;
+mod defaults;
 mod deferred;
+mod expected;
+mod fixed_arrays;
+mod formatting;
+mod functions;
+mod generics;
+mod iteration;
+mod literals;
+mod loops;
+mod modules;
+mod operators;
+mod patterns;
+mod ranges;
+mod returns;
+mod robustness;
+mod statements;
+mod std_lib;
+mod strings;
+mod traits;
+mod values;
+mod views;
+mod visibility;
 
 use std::collections::HashMap;
 

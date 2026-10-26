@@ -1,9 +1,37 @@
 #![allow(clippy::missing_panics_doc, clippy::missing_errors_doc)]
 
+mod arguments;
+mod arithmetic;
 mod arrays;
+mod bounds;
+mod closures;
+mod constants;
+mod containers;
+mod control_flow;
+mod defaults;
+mod determinism;
+mod enums;
+mod errors;
+mod fixed_arrays;
+mod formatting;
+mod fuzz;
+mod gc;
+mod generics;
+mod host;
+mod inlining;
+mod iteration;
+mod loops;
 mod patterns;
+mod ranges;
+mod reload;
+mod returns;
+mod sandbox;
 mod std_lib;
 mod strings;
+mod structs;
+mod traits;
+mod values;
+mod views;
 
 use std::sync::{
     Mutex, MutexGuard, PoisonError,
